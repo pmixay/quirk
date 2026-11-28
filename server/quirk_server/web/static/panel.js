@@ -12,7 +12,6 @@
         refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
         ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
         copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
-        link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
         check: '<polyline points="20 6 9 17 4 12"/>',
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
@@ -152,11 +151,10 @@
             createBtn.disabled = true;
             try {
                 const r = await api("POST", "/api/panel/pins", {});
-                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); });
-                const linkBtn = iconBtn("link", "Copy site link", function () { copyWith(linkBtn, S.me.public_url, "Link"); }, "tip-left");
+                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); }, "tip-left");
                 result.replaceChildren(h("div", { class: "new-pin" },
                     h("a", { class: "pin", href: "#/pin/" + r.pin, "data-tip": "Open check", text: r.pin }),
-                    h("div", { class: "acts" }, pinBtn, linkBtn)));
+                    h("div", { class: "acts" }, pinBtn)));
                 loadList();
             } catch (e) { toast(e.message); }
             createBtn.disabled = false;
