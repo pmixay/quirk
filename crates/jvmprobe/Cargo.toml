@@ -1,0 +1,23 @@
+[package]
+name = "quirk-jvmprobe"
+description = "quirk JVM probe: injected into the Minecraft java process to inspect loaded classes, class loaders, Java agents and threads through JNI/JVMTI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "quirk_jvmprobe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+quirk-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aho-corasick = "1.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+] }

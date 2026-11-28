@@ -1,0 +1,2 @@
+Premain-Class: quirktest.agent.TestAgent
+Can-Retransform-Classes: true
