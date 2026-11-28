@@ -211,12 +211,42 @@ def test_hash_db_hack_detects(env):
 def test_hash_db_clean_jars_stay_clean_policy_as_info(env):
     # Product rule: hash DB "normal" finishes the jar as clean; banned-utility
     # identity stays visible, but only as info.
-    rep = env.run(raw_of(jar("freecam-1.2.1+mc1.20.1.jar", md5_hex=FLUDDY_NORMAL, meta={"name": "Freecam", "mod_id": "freecam"})))
+    rep = env.run(raw_of(jar("Tweakeroo-1.21.1-0.21.58.jar", md5_hex=FLUDDY_NORMAL, meta={"name": "Tweakeroo", "mod_id": "tweakeroo"})))
     (f,) = findings(rep, "mods.policy")
-    assert f.severity == "info" and "Freecam" in f.detail and "verified clean" in f.detail
+    assert f.severity == "info" and "Tweakeroo" in f.detail and "verified clean" in f.detail
     assert rep.max_severity == "info"
-    assert status_of(rep, "freecam-1.2.1+mc1.20.1.jar") == "clean"
+    assert status_of(rep, "Tweakeroo-1.21.1-0.21.58.jar") == "clean"
     assert stats(rep)["Cheats"] == 0 and stats(rep)["Suspicious"] == 0
+
+
+def test_freecam_and_baritone_are_cheats_even_when_genuine(env):
+    # Product rule: Freecam and Baritone count as cheats. The hash DB lists
+    # genuine Freecam builds as "normal" and Modrinth publishes them; neither
+    # lowers the verdict.
+    fc = jar("freecam-1.2.1+mc1.20.1.jar", "fcdb", md5_hex=FLUDDY_NORMAL, meta={"name": "Freecam", "mod_id": "freecam"},
+             samples=["net/xolt/freecam/Freecam.class"])
+    rep = env.run(raw_of(fc))
+    assert rep.max_severity == "detect"
+    assert status_of(rep, fc["name"]) == "cheat"
+    (f,) = [f for f in rep.findings if f.severity == "detect"]  # the name hit folds into the package hit
+    assert f.title == "Cheat mod code: Freecam" and "still counts as a cheat" in f.detail
+    assert not findings(rep, "mods.policy")
+
+    mr = jar("freecam-fabric-1.5.1+mc26.3.jar", "fcmr", meta={"name": "Freecam", "mod_id": "freecam"})
+    env.fake.add(mr["sha512"], "XeEZ3fK2", "freecam", "Freecam")
+    rep = env.run(raw_of(mr))
+    assert rep.max_severity == "detect" and status_of(rep, mr["name"]) == "cheat"
+
+    bari = jar("baritone-standalone-fabric-1.10.2.jar", "bari2", meta={"name": "Baritone", "mod_id": "baritone"})
+    rep = env.run(raw_of(bari))
+    (f,) = [f for f in rep.findings if f.severity == "detect"]
+    assert f.title == "Cheat mod: Baritone"
+
+    # a file name alone stays a warning, anti-cheat mods stay a review hint
+    rep = env.run(raw_of(jar("freecam.jar", "fcname", meta={})))
+    assert rep.max_severity == "warning"
+    rep = env.run(raw_of(jar("antifreecam-1.0.6.jar", "afc", meta={"name": "AntiFreecam", "mod_id": "antifreecam"})))
+    assert rep.max_severity == "info"
 
 
 # ---------------------------------------------------------------------------
@@ -354,9 +384,10 @@ def test_utility_packages_are_anchored(env):
     xplus = jar("xp.jar", "xplus", meta={"name": "XP", "mod_id": "xp"},
                 samples=["com/foo/shadow/kaptainwutax/seedcrackerx/Foo.class"])
     rep = env.run(raw_of(bari, xplus))
-    pol = findings(rep, "mods.policy")
-    assert [f.title for f in pol] == ["Banned utility: Baritone"]
-    assert pol[0].severity == "warning"
+    assert not findings(rep, "mods.policy")
+    pkg = findings(rep, "mods.package")
+    assert [f.title for f in pkg] == ["Cheat mod code: Baritone"]
+    assert pkg[0].severity == "detect" and "b.jar" in pkg[0].detail and "xp.jar" not in pkg[0].detail
 
 
 def test_jar_in_jar_is_not_flagged(env):
@@ -678,8 +709,8 @@ def test_ordinary_word_folder_and_authors_are_not_flagged(env):
 
 
 def test_modrinth_verified_banned_utility_is_info(env):
-    j = jar("freecam-fabric-1.5.1+mc26.3.jar", "fcm", meta={"name": "Freecam", "mod_id": "freecam"})
-    env.fake.add(j["sha512"], "XeEZ3fK2", "freecam", "Freecam")
+    j = jar("tweakeroo-1.21.1-0.21.58.jar", "twm", meta={"name": "Tweakeroo", "mod_id": "tweakeroo"})
+    env.fake.add(j["sha512"], "t6ExbSz5", "tweakeroo", "Tweakeroo")
     rep = env.run(raw_of(j))
     (f,) = findings(rep, "mods.policy")
     assert f.severity == "info" and "published on Modrinth" in f.detail
@@ -687,7 +718,7 @@ def test_modrinth_verified_banned_utility_is_info(env):
     assert status_of(rep, j["name"]) == "clean"
 
     # the same jar unknown to both: a warning
-    k = jar("freecam-fabric-9.9.9.jar", "fcu", meta={"name": "Freecam", "mod_id": "freecam"})
+    k = jar("tweakeroo-9.9.9.jar", "twu", meta={"name": "Tweakeroo", "mod_id": "tweakeroo"})
     rep = env.run(raw_of(k))
     (f,) = findings(rep, "mods.policy")
     assert f.severity == "warning"

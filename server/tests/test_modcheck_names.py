@@ -170,9 +170,14 @@ def test_file_name_normalisation():
     assert match_jar("cleancut-fabric-26.3-8.1.0+26.3.jar", None, None)[0].hit.display == "Clean Cut"
 
 
-def test_banned_utilities():
+def test_freecam_and_baritone_are_cheats():
     (h,) = match_names("freecam-1.2.1+mc1.20.1.jar")
-    assert (h.display, h.category, h.strength) == ("Freecam", BANNED_UTILITY, STRONG)
+    assert (h.display, h.category, h.strength) == ("Freecam", CHEAT_CLIENT, STRONG)
+    (h,) = match_names("baritone-standalone-fabric-1.10.2")
+    assert (h.display, h.category, h.strength) == ("Baritone", CHEAT_CLIENT, STRONG)
+
+
+def test_banned_utilities():
     (h,) = match_names("Inventory Profiles Next")
     assert (h.category, h.strength) == (BANNED_UTILITY, WEAK)
     assert displays("AdvancedXRay-fabric") == ["X-Ray"]

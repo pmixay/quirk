@@ -210,7 +210,7 @@ _RED_CLASSIFICATION: dict[str, tuple] = {
     "extazyy": (C, TOKEN, "high", "Extazyy", True),
     "feather client": (U, REVIEW_ONLY, "info", "Feather Client"),
     "forge hax": (C, CSUB, "high", "ForgeHax", True),
-    "freecam": (U, TOKEN, "medium", "Freecam"),
+    "freecam": (C, TOKEN, "high", "Freecam"),
     "future": (C, STRICT, "high", "Future"),  # Future MC
     "fuzeclient": (C, CSUB, "high", "FuzeClient", True),
     "hakari": (C, TOKEN, "high", "Hakari"),  # also a JJK character: not a brand token
@@ -270,7 +270,7 @@ _RED_CLASSIFICATION: dict[str, tuple] = {
     "xray": (U, TOKEN, "high", "X-Ray"),
     "zamorozka": (C, CSUB, "high", "Zamorozka", True),
     "mytheria": (C, CSUB, "high", "Mytheria", True),
-    "baritone": (U, CSUB, "high", "Baritone"),
+    "baritone": (C, CSUB, "high", "Baritone"),
     "rivalvisuals": (U, CSUB, "medium", "RivalVisuals"),
     "happyvisuals": (U, CSUB, "medium", "HappyVisuals"),
     "seedcracker": (U, CSUB, "high", "SeedcrackerX"),
@@ -278,7 +278,7 @@ _RED_CLASSIFICATION: dict[str, tuple] = {
     # Unverified intent and a name-identical immersion mod on Modrinth: low.
     "simplevisual": (U, EXACT, "low", "SimpleVisuals"),
     "simplevisuals": (U, EXACT, "low", "SimpleVisuals"),
-    "bariton": (U, TOKEN, "high", "Baritone"),
+    "bariton": (C, TOKEN, "high", "Baritone"),
     "wexside": (C, TOKEN, "high", "Wexside", True),
     "invsorter": (U, CSUB, "low", "Inventory Sorter"),
     "inventorytweaks": (U, CSUB, "low", "Inventory Tweaks"),

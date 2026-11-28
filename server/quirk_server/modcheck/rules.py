@@ -108,16 +108,23 @@ PACKAGE_SIGNATURES: tuple[PackageSig, ...] = (
     PackageSig("net/futureclient/", "Future", C, False, DETECT),
     PackageSig("net/impactclient/", "Impact", C, False, DETECT),
     PackageSig("cc/novoline/", "Novoline", C, False, DETECT),
+    # Mods that count as cheats (see CHEAT_MODS). Anchored at the jar root.
+    PackageSig("baritone/", "Baritone", C, True, DETECT),
+    PackageSig("net/xolt/freecam/", "Freecam", C, True, DETECT),
     # Utilities many servers ban. Anchored at the jar root: legitimate mods
     # shade parts of them (XaeroPlus ships xaeroplus/shadow/kaptainwutax/...).
     # Verified against the published jars where they are on Modrinth.
-    PackageSig("baritone/", "Baritone", U, True, WARNING),
-    PackageSig("net/xolt/freecam/", "Freecam", U, True, WARNING),
     PackageSig("fi/dy/masa/tweakeroo/", "Tweakeroo", U, True, WARNING),
     PackageSig("kaptainwutax/seedcracker", "SeedCrackerX", U, True, WARNING),
     PackageSig("net/earthcomputer/clientcommands/", "clientcommands", U, True, WARNING),
     PackageSig("io/github/itzispyder/clickcrystals/", "ClickCrystals", U, True, WARNING),
 )
+
+#: Mods that are not cheat clients but count as cheats: their purpose is an
+#: unfair advantage (seeing through walls / remote viewing, automated play).
+#: A genuine release (hash DB ``normal``, published on Modrinth) is still a
+#: cheat: verification never lowers these.
+CHEAT_MODS: frozenset[str] = frozenset({"Freecam", "Baritone"})
 
 #: ``(compact, mode)`` of distinctive cheat-client brands, searched inside
 #: entry paths. In a *directory* segment (``ru/nursultan/...``,
@@ -301,6 +308,7 @@ def _ruleset_version() -> str:
         ANALYZER_REVISION,
         [astuple(r) for r in NAME_RULES],
         [astuple(p) for p in PACKAGE_SIGNATURES],
+        sorted(CHEAT_MODS),
         BRAND_TOKENS,
         MODULE_NAMES,
         MODULE_SUFFIXES,

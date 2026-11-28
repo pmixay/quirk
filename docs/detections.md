@@ -76,7 +76,8 @@ Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by h
 
 1. moderator override by hash (`clean` / `cheat`) wins;
 2. Fluddy hash DB (MD5): `hack` → **detect**; `normal` → the jar is finished as **clean**
-   (policy facts such as "this is Freecam" stay visible as info only);
+   (policy facts such as "this is Tweakeroo" stay visible as info only). Exception: Freecam and
+   Baritone count as cheats even as genuine releases;
 3. Modrinth (SHA-512, cached; "not found" expires after 7 days): a published file downgrades
    name-based hits one level and skips file-name heuristics; network errors make a jar "unverified",
    never suspicious;
@@ -87,13 +88,14 @@ Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by h
 |---|---|
 | Hash DB `hack`; moderator "cheat" override | detect |
 | Cheat package path inside the jar (LiquidBounce, Meteor, Wurst, BleachHack, …, also shaded) | detect |
+| Freecam or Baritone: code (`net/xolt/freecam/`, `baritone/`) or the jar's own name / mod id, even when the hash DB or Modrinth knows the file | detect (file name only: warning) |
 | Distinctive cheat brand in an entry folder (`ru/nursultan/…`) or in the jar's own mod id / name / main class | detect |
 | Weaker cheat-name hits (file name only, medium-severity clients); ≥ 3 cheat-module class names (KillAura…) outside server plugins | warning |
 | Ordinary-word client names (e.g. a client called like a common English word) without a corroborating word (`client`, `hack`, `recode`…) or a cheat package | info (review hint) |
 | Name hit next to an anti-cheat word (`anti`, `detect`, `snitch`…) or on an allowlisted mod id | info (review hint) |
 | Claims a popular mod (Sodium, Iris, Fabric API…) but the exact file is unknown and its code is missing | warning |
 | File named exactly like a popular mod whose metadata is unrelated (impersonation); jar that is not a valid zip | warning |
-| Banned-utility mods (Freecam, X-Ray, Baritone, inventory tweaks, server policy) with an unknown file | warning |
+| Banned-utility mods (X-Ray, Tweakeroo, inventory tweaks, seed crackers…) with an unknown file | warning |
 | Banned-utility mods whose exact file is in the hash DB as normal or published on Modrinth | info |
 | Jar cap reached (filler jars could hide a cheat) | warning |
 | Fork of a popular mod with its code present; file name unrelated to metadata (name mismatch); Xaero's Minimap ≥ 25.3.0 (by mod id `xaerominimap`) | info |
@@ -175,7 +177,8 @@ Shared rules for every execution trace:
 | Game connected through a local proxy (`Connecting to 127.0.0.1`); launcher/version profile adds a Java agent; version with an unknown main class | warning |
 | Accounts seen in logs, custom hosts entries, modded main classes | info |
 | Impact client libraries in the game folder | detect |
-| Baritone / X-Ray libraries or Baritone folder | warning |
+| Baritone libraries (`libraries/cabaletta`) in the game folder | detect |
+| X-Ray libraries; `baritone` settings folder in the game directory (Baritone ran at some point) | warning |
 
 ## DLL files (user locations)
 

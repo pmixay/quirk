@@ -363,6 +363,6 @@ KNOWN_MAIN_CLASSES = (
 #: Library folders inside a game directory that belong to cheats/banned tools.
 GAME_LIBRARY_MARKERS: dict[str, tuple[str, str]] = {
     "libraries/com/github/ImpactDevelopment": ("Impact client libraries", "detect"),
-    "libraries/cabaletta": ("Baritone libraries", "warning"),
+    "libraries/cabaletta": ("Baritone libraries", "detect"),
     "libraries/net/minecraftxray": ("X-Ray libraries", "warning"),
 }

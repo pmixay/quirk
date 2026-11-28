@@ -6,12 +6,14 @@ following docs/modcheck-fp-analysis.md:
 1. moderator override (``modcheck_overrides``): ``clean`` stops, ``cheat`` detects;
 2. Fluddy hash DB by MD5: ``hack`` detects; ``normal`` finishes the jar as
    clean and no further check can raise it. Policy facts (banned-utility
-   identity, Xaero's Minimap version; the DB lists e.g. Freecam as
-   ``normal``) stay visible as *info*;
+   identity, Xaero's Minimap version) stay visible as *info*. Exception:
+   :data:`rules.CHEAT_MODS` (Freecam, Baritone; the DB lists genuine Freecam
+   builds as ``normal``) stay cheats;
 3. Modrinth by SHA-512 (SHA-1 when that is all there is), cached; ``found``
-   means a published file: cheat-name hits drop one level, policy facts are
-   info and path heuristics are skipped; errors make the jar "unverified",
-   never suspicious; "not on Modrinth" is context, not a finding;
+   means a published file: cheat-name hits drop one level (not for
+   :data:`rules.CHEAT_MODS`), policy facts are info and path heuristics are
+   skipped; errors make the jar "unverified", never suspicious; "not on
+   Modrinth" is context, not a finding;
 4. content rules (cached per hash + ruleset + reported contents): cheat
    package paths, cheat brand names in entry paths, cheat-module class
    names, red names in the main class and embedded jar names, broken zips,
@@ -93,6 +95,8 @@ FIELD_LABELS = {
 VERDICT_LABELS = {CHEAT_CLIENT: "cheat client", BANNED_UTILITY: "banned utility", REVIEW: "review"}
 STATUS_ORDER = {"cheat": 0, "suspicious": 1, "unknown": 2, "unverified": 3, "client": 4, "clean": 5}
 VERIFIED_HASHDB = " (file is verified clean by the hash DB)"
+#: Genuine release of a mod that counts as a cheat anyway.
+GENUINE_CHEAT_MOD = " (genuine release of this mod, it still counts as a cheat)"
 VERIFIED_MODRINTH = " (exact file published on Modrinth)"
 FOLDER_IGNORE = {"mods", "mod", "versions", "downloads", "desktop", "documents", ".minecraft", "minecraft", "game"}
 
@@ -444,6 +448,20 @@ _NAME_TITLE_PREFIX = {
     WARNING: "Possible cheat client: ",
     INFO: "Name resembles cheat client: ",
 }
+_CHEAT_MOD_TITLE_PREFIX = {
+    DETECT: "Cheat mod: ",
+    WARNING: "Possible cheat mod: ",
+    INFO: "Name resembles cheat mod: ",
+}
+
+
+def is_cheat_mod(s: Signal) -> bool:
+    """Evidence for a mod that counts as a cheat even as a genuine release."""
+    return s.verdict == CHEAT_CLIENT and s.subject in rules.CHEAT_MODS
+
+
+def cheat_kind(display: str) -> str:
+    return "cheat mod" if display in rules.CHEAT_MODS else "cheat client"
 
 
 def hit_signal(hit: NameHit, field_name: str, text: str, label: str | None = None) -> Signal | None:
@@ -459,7 +477,8 @@ def hit_signal(hit: NameHit, field_name: str, text: str, label: str | None = Non
         return None
     reason += f" ({hit.severity} severity)"
     if hit.category == CHEAT_CLIENT:
-        return Signal("name", level, _NAME_TITLE_PREFIX[level] + hit.display, reason, hit.display, name_based=True, verdict=CHEAT_CLIENT)
+        prefixes = _CHEAT_MOD_TITLE_PREFIX if hit.display in rules.CHEAT_MODS else _NAME_TITLE_PREFIX
+        return Signal("name", level, prefixes[level] + hit.display, reason, hit.display, name_based=True, verdict=CHEAT_CLIENT)
     title = f"Banned utility: {hit.display}" if level != INFO else f"Restricted on some servers: {hit.display}"
     return Signal("policy", level, title, reason, hit.display, verdict=BANNED_UTILITY)
 
@@ -567,7 +586,7 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
             continue
         where = f"contains {sig.prefix} ({_short(original.get(hit, hit))})"
         if sig.category == CHEAT_CLIENT:
-            sigs.append(Signal("package", sig.level, f"Cheat client code: {sig.display}", where, sig.display, verdict=CHEAT_CLIENT))
+            sigs.append(Signal("package", sig.level, f"{cheat_kind(sig.display).capitalize()} code: {sig.display}", where, sig.display, verdict=CHEAT_CLIENT))
         else:
             sigs.append(Signal("policy", sig.level, f"Banned utility: {sig.display}", where, sig.display, verdict=BANNED_UTILITY))
 
@@ -1018,7 +1037,8 @@ class ModChecker:
             return _sort_signals(_dedupe([head, *g.content]))
         if g.hashdb == NORMAL:
             g.verified_by = "hash DB"
-            return _sort_signals([_as_info(s, VERIFIED_HASHDB) for s in g.content if s.family == "policy"])
+            kept = [replace(s, reason=s.reason + GENUINE_CHEAT_MOD) for s in g.content if is_cheat_mod(s)]
+            return _sort_signals(kept + [_as_info(s, VERIFIED_HASHDB) for s in g.content if s.family == "policy"])
         sigs = list(g.content)
         if g.modrinth_status == FOUND:
             g.verified_by = "Modrinth"
@@ -1034,6 +1054,8 @@ class ModChecker:
 
     @staticmethod
     def _verified_by_modrinth(s: Signal) -> Signal:
+        if is_cheat_mod(s):
+            return replace(s, reason=s.reason + GENUINE_CHEAT_MOD)
         if s.name_based:
             return _downgraded(s, " (but Modrinth publishes this exact file)")
         if s.family == "policy":
@@ -1049,7 +1071,11 @@ class ModChecker:
         if g.hashdb == NORMAL:
             # finished as clean: only policy facts from the jar's own metadata, as info
             meta = jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))
-            return [_as_info(s, VERIFIED_HASHDB) for s in meta if s.verdict == BANNED_UTILITY]
+            return [
+                replace(s, reason=s.reason + GENUINE_CHEAT_MOD) if is_cheat_mod(s) else _as_info(s, VERIFIED_HASHDB)
+                for s in meta
+                if s.verdict == BANNED_UTILITY or is_cheat_mod(s)
+            ]
         if g.verified_by == "Modrinth":
             return [self._verified_by_modrinth(s) for s in jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))]
         return jar_name_signals(j, g.package_hit)
@@ -1191,7 +1217,7 @@ class ModChecker:
                     folders.setdefault(parent.lower(), (hit.display, []))[1].append(res.jar.path)
         for _, (display, paths) in folders.items():
             level = rules.name_level(CHEAT_CLIENT, STRONG, "file") or WARNING
-            add(level, f"Folder named like cheat client: {display}", "\n".join(f"- {p}" for p in paths[:5]), "name")
+            add(level, f"Folder named like {cheat_kind(display)}: {display}", "\n".join(f"- {p}" for p in paths[:5]), "name")
 
         # "Not on Modrinth" is the normal state for CurseForge-only, repacked or
         # private builds: context in the tables, never a finding. Jars that
