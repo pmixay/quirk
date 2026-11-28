@@ -14,7 +14,10 @@ score ≥ 12 → **Suspicious**; otherwise **Clean**. Weak signals together are 
 alone never makes a player a cheater. The panel shows findings in a Detects / Warnings / Info switcher
 (each with its source check) and the raw per-check data under Details.
 
-"T0" below is when the PIN was created, i.e. when the player was called for the check. Sources: the old
+"T0" below is when the PIN was created, i.e. when the player was called for the check. **"In the window"** means
+from 30 minutes before T0 onwards (`QUIRK_RECENT_WINDOW_MINUTES`): players often clean up right before they are
+called, so traces from that window count as harshly as traces during the check. Older history of the journals is
+context only. Sources: the old
 checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
 
 ## Agent integrity (server-side tamper checks)
@@ -35,7 +38,7 @@ Agents not running as administrator are refused at the handshake.
 
 | Check | Level |
 |---|---|
-| PC restarted after T0 | warning |
+| PC restarted in the window | warning |
 | Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable | info |
 
 ## Processes
@@ -118,9 +121,9 @@ the name list and heuristics is in [modcheck-fp-analysis.md](modcheck-fp-analysi
 |---|---|
 | `.pf` whose header executable differs from its file name (Windows never renames them) | detect |
 | Program disguised as a data file was run | detect |
-| Cheat/loader/cleaner executable run within 14 days (after T0 also detect) | detect |
+| Cheat/loader/cleaner executable run within 14 days (in the window also detect) | detect |
 | Java loaded a cheat-named jar/DLL | detect |
-| Prefetch folder recreated after T0 | detect |
+| Prefetch folder recreated in the window | detect |
 | Same cheat executable run more than 14 days ago; Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot | warning |
 
 ## USN journal
@@ -128,8 +131,8 @@ the name list and heuristics is in [modcheck-fp-analysis.md](modcheck-fp-analysi
 | Check | Level |
 |---|---|
 | Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted | detect |
-| Executables/archives/mods deleted after T0; ≥ 3 `.pf` deleted after T0; journal recreated after T0 | detect |
-| Journal unavailable, recreated within a day before T0, ≥ 15 `.pf` deleted in 24 h, mods deleted while Minecraft ran | warning |
+| Executables/archives/mods deleted in the window (user folders, game folders, Recycle Bin, other drives; not updater/installer cleanup in Program Files, AppData or temp); ≥ 3 `.pf` deleted in the window; journal recreated in the window | detect |
+| Journal unavailable, mods deleted while Minecraft ran | warning |
 
 ## BAM, UserAssist, MuiCache, Compatibility Assistant, PCA (Windows 11)
 
@@ -147,24 +150,25 @@ Shared rules for every execution trace:
 
 | Check | Level |
 |---|---|
-| Cheat-named file; executables/archives deleted after T0 | detect |
-| Recycle Bin changed after T0 | warning |
+| Cheat-named file; executables/archives deleted in the window | detect |
+| Recycle Bin changed in the window | warning |
 | Mod jar deleted | info |
 
 ## Services and event logs
 
 | Check | Level |
 |---|---|
-| EventLog/PcaSvc/DPS/bam restarted or stopped after T0; event log cleared after T0; event log service stopped without reboot after T0; Defender detected a cheat-named file | detect |
-| EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; log cleared within 14 days; system time changed after T0 | warning |
-| SysMain/DiagTrack disabled, older log clears, other Defender detections | info |
+| EventLog/PcaSvc/DPS/bam restarted or stopped in the window; event log cleared in the window; event log service stopped without reboot in the window; Defender detected a cheat-named file | detect |
+| EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; system time changed in the window | warning |
+| SysMain/DiagTrack disabled, log clears before the window, other Defender detections | info |
 
 ## Registry traces
 
 | Check | Level |
 |---|---|
 | Cheat-named file in file-dialog history, recent documents, Run dialog, WinRAR history; Defender exclusion for a cheat file | detect |
-| DLL picked in a file dialog after T0; Defender exclusion covering game/download folders; prefetch disabled | warning |
+| DLL picked in a file dialog in the window | detect |
+| Defender exclusion covering game/download folders; prefetch disabled | warning |
 | DLL picked in a file dialog earlier; other Defender exclusions | info |
 
 ## Game and system files
@@ -186,7 +190,7 @@ Shared rules for every execution trace:
 |---|---|
 | Known cheat DLL name or cheat-named DLL; cheat client strings; native DLL referencing Minecraft classes | detect |
 | DLL with the exact size of a published cheat DLL; JVM-attach + cheat words | warning |
-| JVM-attach DLL, generic words, modified after T0 | info |
+| JVM-attach DLL, generic words, modified in the window (updaters do this constantly) | info |
 
 ## File types
 

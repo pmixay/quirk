@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .. import signatures as sig
 from ..report import StageReport
-from .common import Anchors, fmt_ts
+from .common import RECENT, Anchors, fmt_ts
 from .context import AnalysisContext
 
 #: A service host started this long after boot was restarted manually.
@@ -32,10 +32,10 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             sev = "warning" if level != "info" else "info"
             rep.add(sev, f"Service {name} is not running", f"State {state}, start type {start}.", "stopped")
         if started and a.boot and state == "running" and name in sig.FORENSIC_SERVICES:
-            if started >= a.t0:
+            if started >= a.since and not (a.boot and started - a.boot <= RESTART_GRACE_SECS):
                 rep.add("detect" if name in ("EventLog", "PcaSvc", "DPS", "bam") else "warning",
-                        f"Service {name} was restarted during the check",
-                        f"Its process started {fmt_ts(started)} UTC, after the PIN was issued, restarting it drops in-memory traces.",
+                        f"Service {name} was restarted {RECENT}",
+                        f"Its process started {fmt_ts(started)} UTC, restarting it drops in-memory traces. {a.window_note()}",
                         "restart")
             elif started - a.boot > RESTART_GRACE_SECS and name in ("EventLog", "PcaSvc", "DPS"):
                 rep.add("warning", f"Service {name} was restarted after boot",

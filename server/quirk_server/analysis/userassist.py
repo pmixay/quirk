@@ -41,7 +41,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     for path, ts, runs, _ in entries:
         if "\\" not in path and "%" not in path:
             continue  # UEME_CTL* counters and AppIDs, not file paths
-        for sev, title, cat in judge_executed(path, ts, a.t0):
+        for sev, title, cat in judge_executed(path, ts, a.since):
             rep.add(sev, f"{title} (UserAssist)", f"{path}, last run {fmt_ts(ts)} UTC, {runs} run(s)", cat)
             flagged.append([path, fmt_ts(ts), runs, title])
     rep.table("Flagged entries", ["Program", "Last run (UTC)", "Runs", "Reason"], flagged, open=True)

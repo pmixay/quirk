@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections import defaultdict
 
 from ..report import StageReport
-from .common import DAY, Anchors, filetime_to_unix, fmt_ts, mods_dir
+from .common import RECENT, Anchors, filetime_to_unix, fmt_ts, mods_dir, relevant_deletion
 from .context import AnalysisContext
 from .names import extension, match_exec_name
 from .prefetch import pf_exe_part
 
+DELETED_RECENT = f"deleted {RECENT}"
 _INTERESTING_EXT = (".jar", ".exe", ".dll", ".zip", ".rar", ".7z", ".bat", ".cmd", ".ps1", ".vbs")
 
 
@@ -32,25 +33,21 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             rep.add(sev, f"USN journal on {name} unavailable", vol["error"], "tamper")
             continue
         created = filetime_to_unix(vol.get("journal_id"))
-        if created and a.boot and created > a.t0:
-            rep.add("detect", f"USN journal on {name} was recreated during the check",
-                    f"Journal ID corresponds to {fmt_ts(created)} UTC, after the PIN was issued.", "tamper")
-        elif created and a.t0 - DAY < created <= a.t0 and a.install and a.install < a.t0 - 7 * DAY:
-            rep.add("warning", f"USN journal on {name} was recreated shortly before the check",
-                    f"Journal ID corresponds to {fmt_ts(created)} UTC.", "tamper")
+        if created and created >= a.since and not (a.install and a.install >= a.since):
+            rep.add("detect", f"USN journal on {name} was recreated {RECENT}",
+                    f"Journal ID corresponds to {fmt_ts(created)} UTC. {a.window_note()}", "tamper")
         oldest = vol.get("oldest_record_unix")
 
         # Pair renames by file reference.
         olds: dict[int, dict] = {}
         pf_deleted_recent = 0
-        pf_deleted_after_t0 = 0
         for r in sorted(recs, key=lambda x: x.get("time_unix") or 0):
             reasons = [str(x) for x in r.get("reasons") or []]
             fname = r.get("name") or ""
             ts = r.get("time_unix") or 0
             path = f"{r.get('parent') or ''}\\{fname}" if r.get("parent") else fname
             ext = extension(fname)
-            during = ts >= a.t0
+            during = ts >= a.since
             if _has(reasons, "rename_old"):
                 olds[r.get("file_ref") or 0] = r
             if _has(reasons, "rename_new"):
@@ -74,28 +71,25 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 rep.add(sev, f"{hits[0].label} file {action}", f"{path} at {fmt_ts(ts)} UTC", "trace")
                 cheat_rows.append([fmt_ts(ts), path, action, hits[0].label])
             if deleted:
-                if ext == ".pf":
-                    if ts >= a.t0 - DAY:
-                        pf_deleted_recent += 1
+                # extension() strips the prefetch "-HASH.pf" suffix, so test the raw name
+                if fname.lower().endswith(".pf"):
                     if during:
-                        pf_deleted_after_t0 += 1
+                        pf_deleted_recent += 1
                 elif ext in _INTERESTING_EXT:
                     note = ""
-                    if during:
-                        note = "deleted during the check"
+                    if during and relevant_deletion(path):
+                        note = DELETED_RECENT
                     elif a.java_start and ts >= a.java_start and ext == ".jar" and mods_dir(path):
                         note = "mod deleted while Minecraft was running"
                     deleted_rows.append([fmt_ts(ts), path, note])
-        if pf_deleted_after_t0 >= 3:
-            rep.add("detect", "Prefetch files deleted during the check", f"{pf_deleted_after_t0} .pf files on {name}", "tamper")
-        elif pf_deleted_recent >= 15:
-            rep.add("warning", "Many prefetch files deleted in the last 24 hours", f"{pf_deleted_recent} .pf files on {name}", "tamper")
+        if pf_deleted_recent >= 3:
+            rep.add("detect", f"Prefetch files deleted {RECENT}", f"{pf_deleted_recent} .pf files on {name}. {a.window_note()}", "tamper")
         rep.stat(f"Journal {name}", f"{len(recs)} records" + (f", oldest {fmt_ts(oldest)}" if oldest else ""))
 
-    during_deletes = [r for r in deleted_rows if r[2] == "deleted during the check"]
+    during_deletes = [r for r in deleted_rows if r[2] == DELETED_RECENT]
     if during_deletes:
-        rep.add("detect", "Executables/archives/mods deleted during the check",
-                f"{len(during_deletes)} file(s), e.g. {during_deletes[0][1]}", "tamper")
+        rep.add("detect", f"Executables/archives/mods deleted {RECENT}",
+                f"{len(during_deletes)} file(s), e.g. {during_deletes[0][1]}. {a.window_note()}", "tamper")
     mod_deletes = [r for r in deleted_rows if r[2].startswith("mod deleted")]
     if mod_deletes:
         rep.add("warning", "Mods deleted while Minecraft was running",

@@ -9,7 +9,7 @@ import struct
 
 from ..report import StageReport
 from .bam import judge_executed
-from .common import Anchors, filetime_to_unix, fmt_ts, in_user_dir
+from .common import RECENT, Anchors, filetime_to_unix, fmt_ts, in_user_dir
 from .context import AnalysisContext
 from .names import basename, match_exec_name
 
@@ -71,7 +71,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 exe = re.sub(r"\.(FriendlyAppName|ApplicationCompany)$", "", name, flags=re.IGNORECASE)
                 if not re.match(r"^[a-zA-Z]:\\", exe):
                     continue
-                for sev, title, cat in judge_executed(exe, None, a.t0):
+                for sev, title, cat in judge_executed(exe, None, a.since):
                     rep.add(sev, f"{title} ({source})", exe, cat)
                 if in_user_dir(exe) or match_exec_name(exe):
                     executed.append([source, exe])
@@ -90,9 +90,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                     if h.severity == "detect":
                         rep.add("detect", f"{h.label} file was opened ({source})", f"{n}, key last written {fmt_ts(written)} UTC", "cheat_name")
             if ext in ("dll", ".dll") and names and written:
-                if written >= a.t0:
-                    rep.add("warning", "A DLL was picked in a file dialog during the check",
-                            f"Last selected {fmt_ts(written)} UTC: {names[0]}, injectors select DLLs this way.", "dll_dialog")
+                if written >= a.since:
+                    rep.add("detect", f"A DLL was picked in a file dialog {RECENT}",
+                            f"Last selected {fmt_ts(written)} UTC: {names[0]}, injectors select DLLs this way. {a.window_note()}", "dll_dialog")
                 else:
                     rep.add("info", "A DLL was picked in a file dialog",
                             f"Last at {fmt_ts(written)} UTC ({names[0]}).", "dll_dialog")

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from ..report import StageReport
-from .common import DAY, Anchors, Volumes, ago, fmt_ts, in_user_dir
+from .common import RECENT, DAY, Anchors, Volumes, ago, fmt_ts, in_user_dir
 from .context import AnalysisContext
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
@@ -43,9 +43,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     if created and a.boot and min(created) > a.boot and len(files) >= 5 and old_install:
         rep.add("warning", "Every prefetch file was created after the last boot",
                 f"Oldest prefetch file created {fmt_ts(min(created))} UTC, boot at {fmt_ts(a.boot)} UTC.", "tamper")
-    if created and max(created) and min(created) > a.t0 - 600 and len(files) >= 5:
-        rep.add("detect", "Prefetch folder was recreated during the check",
-                "All prefetch files were created after the PIN was issued.", "tamper")
+    if created and max(created) and min(created) > a.since and len(files) >= 5:
+        rep.add("detect", f"Prefetch folder was recreated {RECENT}",
+                f"Oldest prefetch file created {fmt_ts(min(created))} UTC. {a.window_note()}", "tamper")
 
     flagged: list[list] = []
     java_refs: list[list] = []
@@ -69,11 +69,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             reasons.append(("detect", "Invisible characters in a program name", fname))
         for hit in match_exec_name(exe_name):
             if hit.severity == "detect":
-                recent = last and last >= a.t0 - 14 * DAY
-                during = last and last >= a.t0
+                recent = last and last >= a.since - 14 * DAY
+                during = last and last >= a.since
                 sev = "detect" if during else ("detect" if recent else "warning")
                 when = f"last run {fmt_ts(last)} UTC" if last else "run time unknown"
-                title = f"{hit.label} was run" + (" during the check" if during else "" if recent else " (more than 14 days ago)")
+                title = f"{hit.label} was run" + (f" {RECENT}" if during else "" if recent else " (more than 14 days ago)")
                 reasons.append((sev, title, f"{exe_name}, {when}, {fname}"))
             else:
                 reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name}, {fname}"))

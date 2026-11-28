@@ -43,16 +43,25 @@ def ago(ts: int | None, ref: int | None = None) -> str:
     return f"{sign}{delta // DAY}d" + (" ago" if not sign else "")
 
 
+#: How recency findings name the window (titles).
+RECENT = "shortly before or during the check"
+
+
 class Anchors:
     """Time anchors of the current check.
 
-    ``t0`` is when the moderator created the PIN (the player was called);
-    traces of deleting/cleaning after ``t0`` happened *during* the check.
+    ``t0`` is when the moderator created the PIN (the player was called).
+    ``since`` starts the recency window ``recent_window_minutes`` earlier:
+    deleting, cleaning or running something from ``since`` onwards happened
+    *around the check* (players often clean up right before they are called)
+    and is judged as harshly as during the check itself.
     """
 
     def __init__(self, ctx: AnalysisContext) -> None:
         row = ctx.db.query_one("SELECT created_at, activated_at FROM pins WHERE id = ?", (ctx.pin_id,))
         self.t0: int = row["created_at"] if row else int(time.time())
+        self.window_minutes: int = max(0, int(ctx.settings.recent_window_minutes))
+        self.since: int = self.t0 - self.window_minutes * 60
         self.activated: int | None = row["activated_at"] if row else None
         system = ctx.stage_raw("system_info") or {}
         self.boot: int | None = system.get("boot_time_unix")
@@ -68,6 +77,12 @@ class Anchors:
         ]
         if starts:
             self.java_start = min(starts)
+
+
+    def window_note(self) -> str:
+        """Justification suffix explaining the recency window."""
+        return (f"PIN created {fmt_ts(self.t0)} UTC; the window starts {self.window_minutes} min earlier "
+                f"({fmt_ts(self.since)} UTC).")
 
 
 class Volumes:
@@ -112,6 +127,38 @@ def in_user_dir(path: str) -> bool:
 def in_windows_dir(path: str) -> bool:
     low = path.lower()
     return bool(re.match(r"^([a-z]:)?\\windows\\", low)) or low.startswith("\\systemroot\\")
+
+
+_SYSTEM_PREFIXES = re.compile(r"^([a-z]:)?\\(windows|program files|program files \(x86\)|programdata|\$windows\.~bt|\$windows\.~ws|windows\.old|system volume information|steamlibrary|recovery)\\")
+_GAME_HINTS = ("\\.minecraft", "\\mods\\", "\\versions\\", "\\instances\\", "\\profiles\\", "\\.tlauncher", "\\.lunarclient",
+               "\\.feather", "minecraft", "\\badlion", "\\labymod")
+_USER_SAVED = ("\\desktop\\", "\\downloads\\", "\\documents\\", "\\pictures\\", "\\videos\\", "\\music\\", "\\onedrive\\")
+
+
+def relevant_deletion(path: str) -> bool:
+    """Whether deleting an executable/archive at ``path`` is something the
+    player did, as opposed to an updater or installer cleaning up after
+    itself. Counts: user folders (Desktop, Downloads, Documents, ...),
+    game and launcher folders, the Recycle Bin (emptying it), the user
+    profile root and other drives. Not: Windows, Program Files, ProgramData,
+    temp folders and AppData (browsers, Discord and installers delete old
+    executables there all the time); cheat-named files are judged separately
+    wherever they are."""
+    low = path.lower().replace("/", "\\")
+    if "\\$recycle.bin\\" in low:
+        return True
+    if any(h in low for h in _GAME_HINTS):
+        return True
+    if _SYSTEM_PREFIXES.match(low) or "\\temp\\" in low or "\\tmp\\" in low:
+        return False
+    m = re.match(r"^([a-z]:)?\\users\\[^\\]+\\(.*)$", low)
+    if m:
+        rest = m.group(2)
+        if rest.startswith("appdata\\"):
+            return False
+        return "\\" not in rest or any(h in "\\" + rest for h in _USER_SAVED)
+    # another drive or a root folder (D:\\cheats\\x.exe)
+    return bool(re.match(r"^[a-z]:\\", low)) and not low.startswith("c:\\users\\")
 
 
 def mods_dir(path: str) -> bool:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..report import StageReport
-from .common import Anchors, ago, fmt_ts
+from .common import RECENT, Anchors, ago, fmt_ts
 from .context import AnalysisContext
 
 
@@ -19,10 +19,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     if not raw.get("se_debug"):
         rep.add("info", "SeDebugPrivilege unavailable", "Some protected processes could not be inspected.")
-    if a.boot and a.boot > a.t0:
-        rep.add("warning", "PC was restarted during the check",
-                f"Boot at {fmt_ts(a.boot)} UTC, after the PIN was created ({fmt_ts(a.t0)} UTC). "
-                "A restart wipes memory-only evidence.", "tamper")
+    if a.boot and a.boot > a.since:
+        rep.add("warning", f"PC was restarted {RECENT}",
+                f"Boot at {fmt_ts(a.boot)} UTC. A restart wipes memory-only evidence. {a.window_note()}", "tamper")
     elif uptime and uptime < 600:
         rep.add("info", "PC was restarted shortly before the scan", f"Uptime {uptime // 60} min.")
     parent = (raw.get("parent_name") or "").lower()

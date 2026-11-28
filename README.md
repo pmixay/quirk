@@ -87,6 +87,7 @@ PC can neither read nor alter it.
 | `QUIRK_DATA_DIR` | `./data` | SQLite database and the server key (`server_key`, keep it secret and backed up). |
 | `QUIRK_HOST` / `QUIRK_PORT` | `0.0.0.0` / `8080` | Listen address. |
 | `QUIRK_PIN_TTL_MINUTES` / `QUIRK_SCAN_EXTENSION_MINUTES` | `15` / `15` | PIN lifetime after creation, and the extra time added once the scan starts. |
+| `QUIRK_RECENT_WINDOW_MINUTES` | `30` | Recency window: deleting, cleaning or running something from this many minutes before the PIN was created counts as "around the check" (detect). |
 | `QUIRK_HEARTBEAT_SECS` / `QUIRK_LOST_AFTER_SECS` | `10` / `90` | Agent heartbeat and when a silent scan becomes *Connection lost*. |
 | `QUIRK_MODRINTH` | `1` | Look up unknown mods on Modrinth. |
 | `QUIRK_TRUST_PROXY`, `QUIRK_SECURE_COOKIES` | off | Enable behind an HTTPS reverse proxy. |

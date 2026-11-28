@@ -54,8 +54,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         size = int(d.get("size") or 0)
         if size in GUIDE_DLL_SIZES and not in_windows_dir(path) and d.get("mz"):
             reasons.append(("warning" if size >= 1_000_000 else "info", f"exact size of a known {GUIDE_DLL_SIZES[size]} DLL"))
-        if d.get("modified_unix") and d["modified_unix"] >= a.t0:
-            reasons.append(("info", "modified during the check"))
+        if d.get("modified_unix") and d["modified_unix"] >= a.since:
+            reasons.append(("info", "modified shortly before or during the check"))
         for sev, why in reasons:
             rep.add(sev, f"Suspicious DLL: {basename(path)}", f"{why}, {path}", "dll")
         if reasons:

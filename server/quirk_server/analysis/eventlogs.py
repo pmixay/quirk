@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .. import signatures as sig
 from ..report import StageReport
-from .common import DAY, Anchors, fmt_ts
+from .common import RECENT, Anchors, fmt_ts
 from .context import AnalysisContext
 from .names import match_exec_name
 
@@ -35,12 +35,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         values = " ".join(d.values()).lower()
         if (ch == "Security" and eid == 1102) or (ch == "System" and eid == 104):
             which = "Security" if eid == 1102 else (d.get("Channel") or d.get("param1") or "System")
-            if ts >= a.t0:
-                rep.add("detect", f"{which} event log cleared during the check", f"Event {eid} at {fmt_ts(ts)} UTC", "cleared")
-            elif ts >= a.t0 - 14 * DAY:
-                rep.add("warning", f"{which} event log was cleared", f"Event {eid} at {fmt_ts(ts)} UTC", "cleared")
+            if ts >= a.since:
+                rep.add("detect", f"{which} event log cleared {RECENT}", f"Event {eid} at {fmt_ts(ts)} UTC. {a.window_note()}", "cleared")
             else:
-                rep.add("info", f"{which} event log was cleared (older than 14 days)", f"{fmt_ts(ts)} UTC", "cleared")
+                # history before the recency window is context only
+                rep.add("info", f"{which} event log was cleared earlier", f"Event {eid} at {fmt_ts(ts)} UTC", "cleared")
         elif ch == "System" and eid in (7036, 7040):
             svc = next((v for k, v in _SCM_SERVICES.items() if k in values), None)
             if not svc:
@@ -50,17 +49,17 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             disabled = eid == 7040 and "disabled" in values
             if stopped or disabled:
                 what = "stopped" if stopped else "set to disabled"
-                if ts >= a.t0:
+                if ts >= a.since:
                     sev = "detect" if svc in ("EventLog", "PcaSvc", "DPS", "bam") else "warning"
-                    rep.add(sev, f"Service {svc} {what} during the check", f"Event {eid} at {fmt_ts(ts)} UTC", "service")
+                    rep.add(sev, f"Service {svc} {what} {RECENT}", f"Event {eid} at {fmt_ts(ts)} UTC. {a.window_note()}", "service")
                 elif a.boot and ts >= a.boot and sig.FORENSIC_SERVICES.get(svc, "info") != "info":
                     rep.add("warning", f"Service {svc} {what} after boot", f"Event {eid} at {fmt_ts(ts)} UTC", "service")
         elif ch == "System" and eid == 6006 and a.boot and ts > a.boot + 300:
-            rep.add("detect" if ts >= a.t0 else "warning", "Event log service was stopped without a reboot",
+            rep.add("detect" if ts >= a.since else "warning", "Event log service was stopped without a reboot",
                     f"Event 6006 at {fmt_ts(ts)} UTC (boot at {fmt_ts(a.boot)} UTC).", "service")
         elif ch == "System" and eid == 1:
-            if ts >= a.t0:
-                rep.add("warning", "System time was changed during the check", f"{fmt_ts(ts)} UTC: {values[:200]}", "time")
+            if ts >= a.since:
+                rep.add("warning", f"System time was changed {RECENT}", f"{fmt_ts(ts)} UTC: {values[:200]}", "time")
         elif "Defender" in ch:
             path = d.get("Path") or d.get("path") or ""
             threat = d.get("Threat Name") or d.get("ThreatName") or ""
@@ -75,9 +74,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if c.get("enabled") is False:
             rep.add("warning", f"Event log channel {c.get('channel')} is disabled", "", "disabled")
         oldest = c.get("oldest_record_unix")
-        if c.get("channel") in ("Security", "System") and oldest and oldest >= a.t0:
-            rep.add("detect", f"{c.get('channel')} log starts after the check began",
-                    f"Oldest record {fmt_ts(oldest)} UTC, the log was cleared during the check.", "cleared")
+        if c.get("channel") in ("Security", "System") and oldest and oldest >= a.since:
+            rep.add("detect", f"{c.get('channel')} log starts {RECENT}",
+                    f"Oldest record {fmt_ts(oldest)} UTC, so the log was cleared then. {a.window_note()}", "cleared")
     rep.table("Service state changes", ["Time (UTC)", "Event", "Service", "Data"], svc_rows)
     rep.table("Defender detections", ["Time (UTC)", "Event", "Threat", "Path"], defender)
     rep.table("Log channels", ["Channel", "Enabled", "Records", "Oldest record (UTC)"],

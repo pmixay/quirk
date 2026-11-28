@@ -2,22 +2,23 @@ from __future__ import annotations
 
 from .. import signatures as sig
 from ..report import StageReport
-from .common import DAY, Anchors, Volumes, ago, filetime_to_unix, fmt_ts, in_user_dir, in_windows_dir
+from .common import DAY, RECENT, Anchors, Volumes, ago, filetime_to_unix, fmt_ts, in_user_dir, in_windows_dir
 from .context import AnalysisContext
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
 
-def judge_executed(path: str, ts: int | None, t0: int) -> list[tuple[str, str, str]]:
+def judge_executed(path: str, ts: int | None, since: int) -> list[tuple[str, str, str]]:
     """Rules shared by every execution trace (BAM, UserAssist, MuiCache, PCA):
-    returns ``(severity, title, category)``."""
+    returns ``(severity, title, category)``. ``since`` starts the recency
+    window (:attr:`Anchors.since`)."""
     out: list[tuple[str, str, str]] = []
     name = basename(path)
     ext = extension(name)
     for h in match_exec_name(path):
         if h.severity == "detect":
-            if ts and ts >= t0:
-                out.append(("detect", f"{h.label} was run during the check", "cheat_name"))
-            elif ts is None or ts >= t0 - 14 * DAY:
+            if ts and ts >= since:
+                out.append(("detect", f"{h.label} was run {RECENT}", "cheat_name"))
+            elif ts is None or ts >= since - 14 * DAY:
                 out.append(("detect", f"{h.label} was run", "cheat_name"))
             else:
                 out.append(("warning", f"{h.label} was run (more than 14 days ago)", "cheat_name"))
@@ -51,7 +52,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     flagged = []
     for path, ts, sid in entries:
-        for sev, title, cat in judge_executed(path, ts, a.t0):
+        for sev, title, cat in judge_executed(path, ts, a.since):
             rep.add(sev, title, f"{path}, last run {fmt_ts(ts)} UTC" if ts else path, cat)
             flagged.append([path, fmt_ts(ts), title])
     if not entries and not raw.get("error"):

@@ -42,6 +42,9 @@ class Settings:
     #: ...plus this many more once the scan has started; a scan still running
     #: at the deadline is stopped (partial results are kept).
     scan_extension_minutes: int = field(default_factory=lambda: _env_int("SCAN_EXTENSION_MINUTES", 15))
+    #: Recency window: traces of deleting / cleaning / running from this many
+    #: minutes before the PIN was created onwards count as "around the check".
+    recent_window_minutes: int = field(default_factory=lambda: _env_int("RECENT_WINDOW_MINUTES", 30))
     #: Agent heartbeat interval announced in the handshake.
     heartbeat_secs: int = field(default_factory=lambda: _env_int("HEARTBEAT_SECS", 10))
     #: An in-progress scan with no message for this long becomes ``lost``.

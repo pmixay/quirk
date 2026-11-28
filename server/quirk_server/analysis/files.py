@@ -80,7 +80,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 exe = m.group(0).strip()
                 ts_m = re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", line)
                 pca_rows.append([exe, ts_m.group(0) if ts_m else "", name])
-                for sev, title, cat in judge_executed(exe, None, a.t0):
+                for sev, title, cat in judge_executed(exe, None, a.since):
                     rep.add(sev, f"{title} (PCA launch log)", f"{exe} {ts_m.group(0) if ts_m else ''}".strip(), cat)
 
         elif name.endswith(".log") or "\\crash-reports\\" in low:
