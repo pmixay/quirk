@@ -143,7 +143,7 @@ fn console_main(args: config::Args) -> ExitCode {
         Ok(cfg) => {
             console::header(&cfg.pin, &cfg.server_url);
             if !cfg.patched {
-                console::println("  (agent not downloaded through the server: using command-line configuration)");
+                console::println("  (not downloaded with a code: using the default server settings)");
             }
             match scan(&cfg) {
                 Ok(ScanEnd::Done) => {
@@ -190,7 +190,13 @@ pub fn scan(cfg: &config::Config) -> Result<ScanEnd, ScanError> {
 
     ui::status("Connecting…");
     let transport = session::Transport::new(&cfg.server_url);
-    let outcome = session::Session::handshake(transport, cfg.server_pk, &hello).map_err(|e| ScanError::from_session(e, false))?;
+    let server_pk = match cfg.server_pk {
+        Some(pk) => pk,
+        // Copies not downloaded through the site learn the key over HTTPS
+        // (config only leaves it unset for HTTPS or local servers).
+        None => transport.fetch_server_key(ui::retrying).map_err(|e| ScanError::from_session(e, false))?,
+    };
+    let outcome = session::Session::handshake(transport, server_pk, &hello).map_err(|e| ScanError::from_session(e, false))?;
     let (session, accepted) = match outcome {
         session::HelloOutcome::Accepted(s, a) => (s, a),
         session::HelloOutcome::Rejected(reason) => return Err(ScanError::Rejected(reason)),

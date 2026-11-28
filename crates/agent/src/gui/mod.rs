@@ -1,8 +1,10 @@
-//! Windows GUI: one fixed window with the PIN, a progress bar and a status
-//! line; PIN entry when the PIN is unknown; a problem screen (round status
-//! icon, title, explanation, buttons) for everything that can go wrong. The
-//! window is always created first and the process only exits when the player
-//! closes it (or after a short delay with `--no-wait`, for tests).
+//! Windows GUI in the web panel's style: a logo + wordmark header with the
+//! PIN and server, one card with the active screen (PIN entry, scan progress
+//! with stage, percent, a thick bar and an ETA box, or a result / problem
+//! screen with a round status icon), and web-like buttons. Text uses the
+//! embedded Montserrat and Benzin fonts. The window is always created first
+//! and the process only exits when the player closes it (or after a short
+//! delay with `--no-wait`, for tests).
 //!
 //! The scan runs on a worker thread that only updates shared state; the UI
 //! thread repaints on a timer. Panics anywhere are caught, logged to
@@ -25,30 +27,34 @@ use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     InitCommonControlsEx, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_SETSEL, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, ODS_FOCUS,
-    ODS_SELECTED,
+    ODS_NOFOCUSRECT, ODS_SELECTED,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_RETURN};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
 use self::draw::*;
 use crate::config::{self, Config, ConfigError};
-use crate::progress::USER_ABORT;
+use crate::progress::{self, USER_ABORT};
 use crate::win::{privilege, wide};
 use crate::{ScanEnd, ScanError};
 
-const CLIENT_W: i32 = 540;
-const CLIENT_H: i32 = 380;
+const CLIENT_W: i32 = 560;
+const CLIENT_H: i32 = 340;
 
+/// Sent by `IsDialogMessageW` for Enter (when no button has focus) and Esc.
+const ID_OK: usize = 1;
+const ID_CANCEL: usize = 2;
 const ID_EDIT: usize = 100;
 const ID_START: usize = 101;
 const ID_RESTART: usize = 102;
 const ID_CLOSE: usize = 103;
 const ID_RETRY: usize = 104;
+const ID_ENTER_PIN: usize = 105;
 
 const TIMER_REFRESH: usize = 1;
 const TIMER_AUTOCLOSE: usize = 2;
@@ -75,6 +81,8 @@ enum Action {
     None,
     Retry,
     RestartAdmin,
+    /// Back to PIN entry (the server refused a PIN typed in the window).
+    EnterPin,
 }
 
 /// What the message screen shows: icon, title, explanation, extra button.
@@ -102,6 +110,8 @@ struct Shared {
     task_pct: u8,
     step: u32,
     total: u32,
+    /// When the first task started (for the ETA).
+    started_at: Option<std::time::Instant>,
     status: String,
     /// Inline PIN-entry error.
     error: String,
@@ -121,6 +131,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     task_pct: 0,
     step: 0,
     total: 0,
+    started_at: None,
     status: String::new(),
     error: String::new(),
     pin_from_entry: false,
@@ -175,6 +186,7 @@ pub fn task_started(_id: u32, label: &str, step: u32, total: u32) {
         if s.phase == Phase::Connecting {
             s.phase = Phase::Scanning;
         }
+        s.started_at.get_or_insert_with(std::time::Instant::now);
         s.step = if step > 0 { step } else { s.step + 1 };
         s.total = total;
         s.task_label = label.to_string();
@@ -327,10 +339,18 @@ fn begin(entered_pin: Option<String>) {
             s.phase = Phase::PinEntry;
             s.error = "The PIN is 6 characters: digits and capital letters.".into();
         }),
-        Err(ConfigError::NoServer) | Err(ConfigError::NoServerKey) => show_problem(Problem::new(
-            IconKind::Warning,
-            "This copy isn't linked to a check",
-            "Download the scanner from your moderator's website with your code, then run that file.",
+        Err(ConfigError::NoServer) => show_problem(Problem::new(
+            IconKind::Error,
+            "Invalid server address",
+            "The server given with --server must start with https://. Start quirk without extra options, \
+             or download it from your moderator's website with your code.",
+            Action::None,
+        )),
+        Err(ConfigError::NoServerKey) => show_problem(Problem::new(
+            IconKind::Error,
+            "Can't verify the server",
+            "The server key is invalid, or the server uses plain http:// and its key can't be fetched safely. \
+             Use an https:// server, or download the scanner from your moderator's website with your code.",
             Action::None,
         )),
         Err(ConfigError::Corrupt) => show_problem(Problem::new(
@@ -359,6 +379,7 @@ fn start_worker(cfg: Config, from_entry: bool) {
         s.task_pct = 0;
         s.step = 0;
         s.total = 0;
+        s.started_at = None;
         s.status = "Connecting…".into();
         s.error.clear();
         s.pin_from_entry = from_entry;
@@ -396,14 +417,13 @@ fn finish(result: Result<ScanEnd, ScanError>) {
                 EXIT_CODE.store(3, Ordering::Relaxed);
                 Some(Problem::new(IconKind::Warning, "The check was stopped", reason, Action::None))
             }
-            Err(ScanError::Rejected(reason)) if s.pin_from_entry && !s.close_requested => {
-                // Bad / used / expired PIN typed by the player: let them retry.
-                s.phase = Phase::PinEntry;
-                s.error = reason;
-                None
-            }
             Err(ScanError::Rejected(reason)) => {
-                Some(Problem::new(IconKind::Error, "The check server refused this scan", reason, Action::None))
+                // A PIN typed in the window may simply be mistyped: offer to
+                // enter it again. The server's reason is shown either way
+                // (bad / used / expired PIN, or a copy not downloaded with a
+                // code).
+                let action = if s.pin_from_entry && !s.close_requested { Action::EnterPin } else { Action::None };
+                Some(Problem::new(IconKind::Error, "The server refused this scan", reason, action))
             }
             Err(ScanError::Unreachable(_)) => Some(Problem::new(
                 IconKind::Warning,
@@ -413,8 +433,8 @@ fn finish(result: Result<ScanEnd, ScanError>) {
             )),
             Err(ScanError::ConnectionLost(_)) => Some(Problem::new(
                 IconKind::Error,
-                "Connection to the check server was lost",
-                "The check could not be finished. Your moderator can see what was sent so far, tell them what happened.",
+                "Connection lost",
+                "The check could not be finished. Your moderator can see what was sent so far. Tell them what happened.",
                 Action::None,
             )),
             Err(ScanError::Identity) => Some(Problem::new(
@@ -425,7 +445,7 @@ fn finish(result: Result<ScanEnd, ScanError>) {
             )),
             Err(ScanError::Server(e)) => Some(Problem::new(
                 IconKind::Error,
-                "The check server reported a problem",
+                "The server reported a problem",
                 format!("{}. Try again later or tell your moderator.", capitalize(&e)),
                 Action::None,
             )),
@@ -478,13 +498,16 @@ struct Res {
     dpi: u32,
     fonts: Option<Fonts>,
     logo: wm::HICON,
-    input_brush: gdi::HBRUSH,
+    field_brush: gdi::HBRUSH,
     edit: HWND,
     start: HWND,
     restart: HWND,
     retry: HWND,
+    enter_pin: HWND,
     close: HWND,
     painted_version: u64,
+    /// Elapsed scan second last painted (the ETA box updates every second).
+    painted_tick: Option<u64>,
     last_phase: Option<(Phase, Action)>,
 }
 
@@ -493,13 +516,15 @@ thread_local! {
         dpi: 96,
         fonts: None,
         logo: null_mut(),
-        input_brush: null_mut(),
+        field_brush: null_mut(),
         edit: null_mut(),
         start: null_mut(),
         restart: null_mut(),
         retry: null_mut(),
+        enter_pin: null_mut(),
         close: null_mut(),
         painted_version: 0,
+        painted_tick: None,
         last_phase: None,
     }) };
 }
@@ -619,18 +644,26 @@ fn create_controls(hwnd: HWND) {
         let start = child("BUTTON", button, ID_START);
         let restart = child("BUTTON", button, ID_RESTART);
         let retry = child("BUTTON", button, ID_RETRY);
+        let enter_pin = child("BUTTON", button, ID_ENTER_PIN);
         let close = child("BUTTON", button, ID_CLOSE);
-        for (h, label) in [(start, "Start"), (restart, "Restart as administrator"), (retry, "Retry"), (close, "Close")] {
+        for (h, label) in [
+            (start, "Start"),
+            (restart, "Restart as administrator"),
+            (retry, "Retry"),
+            (enter_pin, "Enter another PIN"),
+            (close, "Close"),
+        ] {
             wm::SetWindowTextW(h, wide(label).as_ptr());
         }
-        let brush = gdi::CreateSolidBrush(INPUT_BG);
+        let brush = gdi::CreateSolidBrush(FIELD);
         set_res(|r| {
             r.edit = edit;
             r.start = start;
             r.restart = restart;
             r.retry = retry;
+            r.enter_pin = enter_pin;
             r.close = close;
-            r.input_brush = brush;
+            r.field_brush = brush;
         });
     }
 }
@@ -652,7 +685,7 @@ fn apply_dpi(hwnd: HWND, dpi: u32) {
     }
     let edit = res().edit;
     if !edit.is_null() {
-        unsafe { wm::SendMessageW(edit, wm::WM_SETFONT, fonts.mono as WPARAM, 1) };
+        unsafe { wm::SendMessageW(edit, wm::WM_SETFONT, fonts.pin as WPARAM, 1) };
     }
     sync_controls(hwnd, true);
 }
@@ -680,16 +713,16 @@ fn sync_controls(hwnd: HWND, force: bool) {
     };
     let entering = r.last_phase != Some(key);
     set_res(|x| x.last_phase = Some(key));
+    let buttons = [r.start, r.restart, r.retry, r.enter_pin, r.close];
     match phase {
         Phase::PinEntry => {
-            let lh = r.fonts.map(|f| line_height(f.mono)).unwrap_or(sc(24, dpi));
-            let bx = rect(44, 172, 312, 220, dpi);
+            let lh = r.fonts.map(|f| line_height(f.pin)).unwrap_or(sc(26, dpi));
+            let bx = PIN_FIELD.at(dpi);
             let top = bx.top + ((bx.bottom - bx.top) - lh) / 2;
-            let edit_rc = RECT { left: bx.left + sc(12, dpi), top, right: bx.right - sc(12, dpi), bottom: top + lh };
+            let edit_rc = RECT { left: bx.left + sc(14, dpi), top, right: bx.right - sc(14, dpi), bottom: top + lh };
             show(r.edit, true, Some(edit_rc));
-            show(r.start, true, Some(rect(324, 172, 496, 220, dpi)));
-            for h in [r.restart, r.retry, r.close] {
-                show(h, false, None);
+            for h in buttons {
+                show(h, h == r.start, (h == r.start).then(|| PIN_START.at(dpi)));
             }
             if entering {
                 unsafe {
@@ -701,25 +734,35 @@ fn sync_controls(hwnd: HWND, force: bool) {
         Phase::Message => {
             show(r.edit, false, None);
             show(r.start, false, None);
-            show(r.close, true, Some(rect(404, 250, 496, 292, dpi)));
-            show(r.retry, action == Action::Retry, Some(rect(296, 250, 392, 292, dpi)));
-            show(r.restart, action == Action::RestartAdmin, Some(rect(164, 250, 392, 292, dpi)));
+            show(r.close, true, Some(BTN_CLOSE.at(dpi)));
+            show(r.retry, action == Action::Retry, Some(BTN_RETRY.at(dpi)));
+            show(r.restart, action == Action::RestartAdmin, Some(BTN_RESTART.at(dpi)));
+            show(r.enter_pin, action == Action::EnterPin, Some(BTN_ENTER_PIN.at(dpi)));
+            // Close is the primary button only when it is alone.
+            unsafe { gdi::InvalidateRect(r.close, null(), 1) };
             if entering {
-                let focus = match action {
-                    Action::Retry => r.retry,
-                    Action::RestartAdmin => r.restart,
-                    Action::None => r.close,
-                };
-                unsafe { SetFocus(focus) };
+                unsafe { SetFocus(default_button(action)) };
             }
         }
         Phase::Connecting | Phase::Scanning | Phase::Stopping => {
-            for h in [r.edit, r.start, r.restart, r.retry, r.close] {
+            show(r.edit, false, None);
+            for h in buttons {
                 show(h, false, None);
             }
         }
     }
     unsafe { gdi::InvalidateRect(hwnd, null(), 0) };
+}
+
+/// The button Enter presses on the message screen (and that gets focus).
+fn default_button(action: Action) -> HWND {
+    let r = res();
+    match action {
+        Action::Retry => r.retry,
+        Action::RestartAdmin => r.restart,
+        Action::EnterPin => r.enter_pin,
+        Action::None => r.close,
+    }
 }
 
 fn message_loop(hwnd: HWND) {
@@ -760,6 +803,31 @@ fn sanitize(edit: HWND) {
 fn on_command(hwnd: HWND, id: usize, code: u32) {
     let r = res();
     match id {
+        ID_OK => {
+            // Enter: press the focused button, else the screen's main one.
+            let focus = unsafe { GetFocus() };
+            let ids = [(r.start, ID_START), (r.restart, ID_RESTART), (r.retry, ID_RETRY), (r.enter_pin, ID_ENTER_PIN), (r.close, ID_CLOSE)];
+            let focused = ids.iter().find(|(h, _)| *h == focus && unsafe { wm::IsWindowVisible(*h) } != 0).map(|(_, id)| *id);
+            let (phase, action) = {
+                let s = shared();
+                (s.phase, s.problem.as_ref().map(|p| p.action).unwrap_or(Action::None))
+            };
+            let target = focused.or(match phase {
+                Phase::PinEntry => Some(ID_START),
+                Phase::Message => ids.iter().find(|(h, _)| *h == default_button(action)).map(|(_, id)| *id),
+                _ => None,
+            });
+            if let Some(t) = target {
+                on_command(hwnd, t, 0);
+            }
+        }
+        ID_CANCEL => {
+            // Esc closes result and PIN screens; a running check is only
+            // stopped through the window's close button (with a prompt).
+            if matches!(shared().phase, Phase::PinEntry | Phase::Message) {
+                unsafe { wm::PostMessageW(hwnd, wm::WM_CLOSE, 0, 0) };
+            }
+        }
         ID_EDIT if code == wm::EN_CHANGE => {
             sanitize(r.edit);
             let had_error = !shared().error.is_empty();
@@ -775,6 +843,14 @@ fn on_command(hwnd: HWND, id: usize, code: u32) {
                 Some(p) => begin(Some(p)),
                 None => update(|s| s.error = "The PIN is 6 characters: digits and capital letters.".into()),
             }
+            sync_controls(hwnd, false);
+        }
+        ID_ENTER_PIN => {
+            update(|s| {
+                s.phase = Phase::PinEntry;
+                s.problem = None;
+                s.error.clear();
+            });
             sync_controls(hwnd, false);
         }
         ID_RETRY => {
@@ -893,8 +969,12 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         wm::WM_TIMER => {
             match wparam {
                 TIMER_REFRESH => {
-                    let v = shared().version;
-                    if v != res().painted_version {
+                    let (v, tick) = {
+                        let s = shared();
+                        (s.version, scan_tick(&s))
+                    };
+                    let r = res();
+                    if v != r.painted_version || tick != r.painted_tick {
                         sync_controls(hwnd, false);
                         gdi::InvalidateRect(hwnd, null(), 0);
                     }
@@ -917,8 +997,8 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         wm::WM_CTLCOLOREDIT => {
             let hdc = wparam as gdi::HDC;
             gdi::SetTextColor(hdc, TEXT);
-            gdi::SetBkColor(hdc, INPUT_BG);
-            res().input_brush as LRESULT
+            gdi::SetBkColor(hdc, FIELD);
+            res().field_brush as LRESULT
         }
         wm::WM_DRAWITEM => {
             draw_button(&*(lparam as *const DRAWITEMSTRUCT));
@@ -943,6 +1023,9 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             if !r.logo.is_null() {
                 wm::DestroyIcon(r.logo);
             }
+            if !r.field_brush.is_null() {
+                gdi::DeleteObject(r.field_brush as gdi::HGDIOBJ);
+            }
             wm::PostQuitMessage(0);
             0
         }
@@ -954,6 +1037,33 @@ unsafe fn wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
 // painting
 // ---------------------------------------------------------------------------
 
+/// A rectangle in 96-DPI design units.
+#[derive(Clone, Copy)]
+struct Area(i32, i32, i32, i32);
+
+impl Area {
+    fn at(self, dpi: u32) -> RECT {
+        rect(self.0, self.1, self.2, self.3, dpi)
+    }
+}
+
+// Layout (client area CLIENT_W x CLIENT_H at 96 DPI). Content inside the
+// card spans x 44..516.
+const CARD_AREA: Area = Area(20, 76, 540, 320);
+const PIN_FIELD: Area = Area(44, 178, 330, 230);
+const PIN_START: Area = Area(342, 178, 516, 230);
+const BTN_CLOSE: Area = Area(416, 256, 516, 300);
+const BTN_RETRY: Area = Area(304, 256, 404, 300);
+const BTN_RESTART: Area = Area(166, 256, 404, 300);
+const BTN_ENTER_PIN: Area = Area(212, 256, 404, 300);
+const ETA_BOX: Area = Area(376, 210, 516, 300);
+
+/// Elapsed whole seconds of a running scan (drives the once-per-second
+/// repaint of the ETA box).
+fn scan_tick(s: &Shared) -> Option<u64> {
+    (s.phase == Phase::Scanning).then_some(s.started_at?.elapsed().as_secs())
+}
+
 /// Copy of the shared state used for one paint.
 struct View {
     phase: Phase,
@@ -964,6 +1074,8 @@ struct View {
     pct: u8,
     step: u32,
     total: u32,
+    elapsed: Option<f64>,
+    tick: Option<u64>,
     status: String,
     error: String,
     version: u64,
@@ -980,6 +1092,8 @@ fn snapshot() -> View {
         pct: s.task_pct,
         step: s.step,
         total: s.total,
+        elapsed: s.started_at.map(|t| t.elapsed().as_secs_f64()),
+        tick: scan_tick(&s),
         status: s.status.clone(),
         error: s.error.clone(),
         version: s.version,
@@ -1002,7 +1116,10 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(f) = r.fonts {
             let v = snapshot();
             draw_frame(mem, &client, r.dpi, &f, r.logo, &v);
-            set_res(|x| x.painted_version = v.version);
+            set_res(|x| {
+                x.painted_version = v.version;
+                x.painted_tick = v.tick;
+            });
         } else {
             fill(mem, &client, BG);
         }
@@ -1019,32 +1136,25 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, logo: wm::HICON, v: &View) {
-    let rr = |l, t, r, b| rect(l, t, r, b, dpi);
     fill(hdc, client, BG);
-    // Header: logo tile + wordmark.
+    // Header: logo, wordmark, and the PIN and server once a check started.
     if !logo.is_null() {
         let s = sc(36, dpi);
-        wm::DrawIconEx(hdc, sc(28, dpi), sc(20, dpi), logo, s, s, 0, null_mut(), wm::DI_NORMAL);
+        wm::DrawIconEx(hdc, sc(24, dpi), sc(20, dpi), logo, s, s, 0, null_mut(), wm::DI_NORMAL);
     }
-    text(hdc, "quirk", &rr(74, 16, 300, 44), f.brand, TEXT, LINE);
-    text(hdc, "Minecraft screenshare check", &rr(74, 42, 400, 62), f.small, TEXT2, LINE);
-    round_rect(hdc, &rr(20, 88, 520, 306), sc(14, dpi), CARD, Some(BORDER));
-    text(
-        hdc,
-        "Your results go only to your moderator. Nothing is shown on this PC.",
-        &rr(20, 318, 520, 360),
-        f.small,
-        TEXT2,
-        LINE_CENTER,
-    );
+    text(hdc, "quirk", &rect(70, 18, 250, 58, dpi), f.brand, TEXT, LINE);
+    if !v.pin.is_empty() && v.phase != Phase::PinEntry {
+        draw_ident(hdc, dpi, f, &v.pin, &v.host);
+    }
+    round_rect(hdc, &CARD_AREA.at(dpi), sc(16, dpi), CARD, Some(BORDER));
 
     match v.phase {
         Phase::PinEntry => {
-            text(hdc, "Enter your PIN", &rr(44, 106, 496, 134), f.title, TEXT, LINE);
-            text(hdc, "Type the 6 character code from your moderator, then press Start.", &rr(44, 136, 496, 160), f.body, TEXT2, LINE);
-            round_rect(hdc, &rr(44, 172, 312, 220), sc(8, dpi), INPUT_BG, Some(BORDER_STRONG));
+            text(hdc, "Enter your PIN", &rect(44, 100, 516, 132, dpi), f.title, TEXT, LINE);
+            text(hdc, "Type the 6 character code from your moderator.", &rect(44, 136, 516, 162, dpi), f.body, TEXT2, LINE);
+            round_rect(hdc, &PIN_FIELD.at(dpi), sc(10, dpi), FIELD, Some(BORDER2));
             if !v.error.is_empty() {
-                text(hdc, &v.error, &rr(44, 232, 496, 296), f.body, RED, WRAP);
+                text(hdc, &v.error, &rect(44, 244, 516, 304, dpi), f.body, RED_TEXT, WRAP);
             }
         }
         Phase::Message => {
@@ -1056,63 +1166,113 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, logo: wm
     }
 }
 
-/// Problem / result screen: round icon, bold title, explanation.
-unsafe fn draw_message(hdc: gdi::HDC, dpi: u32, f: &Fonts, p: &Problem) {
-    let rr = |l, t, r, b| rect(l, t, r, b, dpi);
-    status_icon(hdc, sc(74, dpi), sc(146, dpi), sc(56, dpi), p.icon);
-    text(hdc, &p.title, &rr(118, 114, 500, 144), f.title, TEXT, LINE);
-    text(hdc, &p.text, &rr(118, 148, 500, 240), f.body, TEXT2, WRAP);
+/// Compact header row, right-aligned: server host, then a `PIN A8SJ3X` chip.
+unsafe fn draw_ident(hdc: gdi::HDC, dpi: u32, f: &Fonts, pin: &str, host: &str) {
+    let (pad, gap) = (sc(14, dpi), sc(10, dpi));
+    let label_w = text_width(hdc, "PIN", f.body_bold);
+    let pin_w = text_width(hdc, pin, f.pin);
+    let right = sc(CLIENT_W - 24, dpi);
+    let left = right - (pad + label_w + gap + pin_w + pad);
+    let chip = RECT { left, top: sc(20, dpi), right, bottom: sc(56, dpi) };
+    round_rect(hdc, &chip, sc(10, dpi), CARD, Some(BORDER2));
+    text(hdc, "PIN", &RECT { left: left + pad, right: left + pad + label_w + sc(2, dpi), ..chip }, f.body_bold, TEXT2, LINE);
+    text(hdc, pin, &RECT { left: left + pad + label_w + gap, ..chip }, f.pin, TEXT, LINE);
+    if !host.is_empty() {
+        let r = RECT { left: sc(200, dpi), top: chip.top, right: left - sc(14, dpi), bottom: chip.bottom };
+        text(hdc, host, &r, f.body, TEXT2, LINE_RIGHT);
+    }
 }
 
+/// Result / problem screen: round icon, title, explanation.
+unsafe fn draw_message(hdc: gdi::HDC, dpi: u32, f: &Fonts, p: &Problem) {
+    status_icon(hdc, sc(76, dpi), sc(132, dpi), sc(56, dpi), p.icon);
+    let (left, right) = (sc(124, dpi), sc(516, dpi));
+    let top = sc(102, dpi);
+    let title_h = text_height(hdc, &p.title, right - left, f.title).max(sc(26, dpi));
+    let title = RECT { left, top, right, bottom: top + title_h };
+    text(hdc, &p.title, &title, f.title, TEXT, WRAP);
+    let body = RECT { left, top: title.bottom + sc(8, dpi), right, bottom: sc(248, dpi) };
+    text(hdc, &p.text, &body, f.body, TEXT2, WRAP);
+}
+
+/// Scan progress like the web panel's progress card: big stage name and
+/// percent, a thick gradient bar, and a separate ETA box.
 unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     let rr = |l, t, r, b| rect(l, t, r, b, dpi);
-    let (phase, task_pct, step, total) = (v.phase, v.pct, v.step, v.total);
-    // Overall progress when the server sends the plan size, else the task's.
-    let pct = if total > 0 && step > 0 {
-        ((step.min(total) - 1) * 100 + task_pct as u32).min(total * 100) / total
-    } else {
-        task_pct as u32
-    } as u8;
-    text(hdc, "PIN", &rr(44, 104, 240, 122), f.small, TEXT2, LINE);
-    text(hdc, &v.pin, &rr(44, 120, 270, 156), f.mono, TEXT, LINE);
-    text(hdc, "SERVER", &rr(284, 104, 496, 122), f.small, TEXT2, LINE);
-    text(hdc, &v.host, &rr(284, 124, 496, 152), f.body, TEXT, LINE);
-
-    let label = v.label.as_str();
-    let (title, bar_pct, bar_color) = match phase {
-        Phase::Connecting => ("Connecting…".to_string(), 0, ACCENT),
-        Phase::Scanning if total > 0 => (format!("Step {} of {total}: {label}", step.min(total)), pct, ACCENT),
-        Phase::Scanning => (format!("Step {step}: {label}"), pct, ACCENT),
-        _ => ("Stopping…".to_string(), pct, TEXT3),
+    let overall = progress::overall_percent(v.step, v.total, v.pct);
+    // Overall progress when the server sent the plan size, else the task's.
+    let pct = overall.map_or(v.pct, |p| p.floor() as u8);
+    let stage = match v.phase {
+        Phase::Connecting => "Connecting",
+        Phase::Scanning if v.label.is_empty() => "Checking your PC",
+        Phase::Scanning => v.label.as_str(),
+        _ => "Stopping",
     };
-    text(hdc, &title, &rr(44, 168, 420, 194), f.body_bold, TEXT, LINE);
-    if phase == Phase::Scanning {
-        text(hdc, &format!("{pct}%"), &rr(420, 168, 496, 194), f.body_bold, TEXT, LINE_RIGHT);
+    text(hdc, stage, &rr(44, 96, 404, 140), f.stage, TEXT, LINE);
+    if v.phase == Phase::Scanning {
+        text(hdc, &format!("{pct}%"), &rr(404, 94, 516, 142), f.big, AQUA, LINE_RIGHT);
+        let step = match (v.step, v.total) {
+            (s, t) if t > 0 => format!("Step {} of {t}", s.clamp(1, t)),
+            (s, _) if s > 0 => format!("Step {s}"),
+            _ => String::new(),
+        };
+        text(hdc, &step, &rr(44, 140, 404, 166), f.body, TEXT2, LINE);
     }
-    progress_bar(hdc, &rr(44, 200, 496, 212), bar_pct, bar_color);
+    let bar_pct = if v.phase == Phase::Connecting { 0 } else { pct };
+    progress_bar(hdc, &rr(44, 176, 516, 194), bar_pct, v.phase == Phase::Stopping);
+
     let status = v.status.as_str();
-    let line = if status.is_empty() || phase == Phase::Scanning && !status.contains("retrying") {
-        "Keep this window open until the check is finished."
+    let (line, color) = if status.contains("retrying") {
+        (status, AMBER_TEXT)
+    } else if v.phase == Phase::Stopping {
+        ("Stopping the check…", TEXT2)
     } else {
-        status
+        ("Keep this window open until the check is finished.", TEXT2)
     };
-    text(hdc, line, &rr(44, 226, 496, 296), f.body, TEXT2, WRAP);
+    text(hdc, line, &rr(44, 212, 360, 302), f.body, color, WRAP);
+
+    let eta_box = ETA_BOX.at(dpi);
+    round_rect(hdc, &eta_box, sc(12, dpi), CARD2, Some(BORDER));
+    text(hdc, "ETA", &RECT { top: sc(218, dpi), bottom: sc(242, dpi), ..eta_box }, f.body_bold, TEXT2, LINE_CENTER);
+    let eta = match (v.phase, overall, v.elapsed) {
+        (Phase::Scanning, Some(p), Some(e)) => progress::eta_secs(e, p),
+        _ => None,
+    };
+    let digits = RECT { top: sc(242, dpi), bottom: sc(292, dpi), ..eta_box };
+    text(hdc, &progress::format_eta(eta), &digits, f.eta, TEXT, LINE_CENTER);
 }
 
+/// Web-style buttons: aqua gradient with dark text for the main action,
+/// dark with a border for the secondary one; white ring for keyboard focus.
 unsafe fn draw_button(d: &DRAWITEMSTRUCT) {
     let r = res();
     let Some(f) = r.fonts else { return };
-    let primary = d.CtlID as usize != ID_CLOSE;
+    let id = d.CtlID as usize;
+    let primary = id != ID_CLOSE || shared().problem.as_ref().is_none_or(|p| p.action == Action::None);
     let pressed = d.itemState & ODS_SELECTED != 0;
-    let focused = d.itemState & ODS_FOCUS != 0;
+    let focused = d.itemState & ODS_FOCUS != 0 && d.itemState & ODS_NOFOCUSRECT == 0;
     let rc = d.rcItem;
+    let radius = sc(10, r.dpi);
     fill(d.hDC, &rc, CARD);
-    let (bg, fg, border) = if primary {
-        (if pressed { ACCENT_PRESSED } else { ACCENT }, ON_ACCENT, if focused { Some(TEXT) } else { None })
+    let inner = if focused {
+        let ring = sc(2, r.dpi).max(2);
+        round_rect(d.hDC, &rc, radius, if primary { TEXT } else { AQUA }, None);
+        RECT { left: rc.left + ring, top: rc.top + ring, right: rc.right - ring, bottom: rc.bottom - ring }
     } else {
-        (if pressed { SECONDARY_PRESSED } else { INPUT_BG }, TEXT, Some(if focused { ACCENT } else { BORDER_STRONG }))
+        rc
     };
-    round_rect(d.hDC, &rc, sc(8, r.dpi), bg, border);
+    let inner_radius = radius - (inner.left - rc.left);
+    let fg = if primary {
+        if pressed {
+            round_rect(d.hDC, &inner, inner_radius, AQUA2, None);
+        } else {
+            gradient_round_rect(d.hDC, &inner, inner_radius, AQUA, AQUA2);
+        }
+        ON_AQUA
+    } else {
+        round_rect(d.hDC, &inner, inner_radius, if pressed { BORDER } else { CARD2 }, Some(BORDER2));
+        TEXT
+    };
     let mut buf = [0u16; 64];
     let n = wm::GetWindowTextW(d.hwndItem, buf.as_mut_ptr(), buf.len() as i32);
     let label = String::from_utf16_lossy(&buf[..n.max(0) as usize]);

@@ -26,6 +26,8 @@ impl std::fmt::Display for PostError {
     }
 }
 
+/// HTTP(S) client for one server. `base` is the API base URL (for example
+/// `https://check.arbuz.lol/api`); requests go to `{base}/agent/...`.
 pub struct Transport {
     agent: ureq::Agent,
     base: String,
@@ -55,12 +57,22 @@ impl Transport {
 
     fn post(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, PostError> {
         let url = format!("{}{}", self.base, path);
-        let mut resp = self
+        let resp = self
             .agent
             .post(&url)
             .header("Content-Type", "application/octet-stream")
             .send(body)
             .map_err(|e| PostError::Network(e.to_string()))?;
+        Self::read(resp)
+    }
+
+    fn get(&self, path: &str) -> Result<Vec<u8>, PostError> {
+        let url = format!("{}{}", self.base, path);
+        let resp = self.agent.get(&url).call().map_err(|e| PostError::Network(e.to_string()))?;
+        Self::read(resp)
+    }
+
+    fn read(mut resp: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, PostError> {
         let code = resp.status().as_u16();
         let bytes = resp
             .body_mut()
@@ -77,10 +89,23 @@ impl Transport {
 
     /// Posts with retries on network failures and gateway errors, always
     /// re-sending the identical body (the server de-duplicates replays).
-    pub fn post_retry(&self, path: &str, body: &[u8], mut on_retry: impl FnMut(u32, &str)) -> Result<Vec<u8>, PostError> {
+    pub fn post_retry(&self, path: &str, body: &[u8], on_retry: impl FnMut(u32, &str)) -> Result<Vec<u8>, PostError> {
+        Self::retry(|| self.post(path, body), on_retry)
+    }
+
+    /// Fetches the server public key (`GET {base}/agent/pubkey`, base64
+    /// text) for copies that were not downloaded through the site. The
+    /// caller only allows this over HTTPS (see `config::key_fetch_allowed`).
+    pub fn fetch_server_key(&self, on_retry: impl FnMut(u32, &str)) -> Result<[u8; 32], SessionError> {
+        let body = Self::retry(|| self.get("/agent/pubkey"), on_retry)?;
+        let text = std::str::from_utf8(&body).map_err(|_| SessionError::Identity)?;
+        quirk_proto::b64::decode_32(text.trim()).ok_or(SessionError::Identity)
+    }
+
+    fn retry(mut send: impl FnMut() -> Result<Vec<u8>, PostError>, mut on_retry: impl FnMut(u32, &str)) -> Result<Vec<u8>, PostError> {
         let mut attempt = 0u32;
         loop {
-            match self.post(path, body) {
+            match send() {
                 Ok(b) => return Ok(b),
                 Err(e) => {
                     let retryable = match &e {
@@ -155,7 +180,7 @@ pub enum HelloOutcome {
 impl Session {
     pub fn handshake(transport: Transport, server_pk: [u8; 32], hello: &ClientHello) -> Result<HelloOutcome, SessionError> {
         let (hs, body) = ClientHandshake::start(server_pk, &msg::encode(hello)).map_err(|_| SessionError::Identity)?;
-        let reply = transport.post_retry("/api/agent/hello", &body, crate::ui::retrying)?;
+        let reply = transport.post_retry("/agent/hello", &body, crate::ui::retrying)?;
         let (keys, pt) = hs.finish(&reply).map_err(|_| SessionError::Identity)?;
         match msg::decode::<ServerHello>(&pt, msg::MAX_MESSAGE_BYTES).map_err(SessionError::Protocol)? {
             ServerHello::Rejected { reason } => Ok(HelloOutcome::Rejected(reason)),
@@ -177,7 +202,7 @@ impl Session {
         self.seq += 1;
         let seq = self.seq;
         let body = crypto::seal_request(&self.keys, &self.sid, seq, &msg::encode(m));
-        let resp = self.transport.post_retry("/api/agent/msg", &body, crate::ui::retrying)?;
+        let resp = self.transport.post_retry("/agent/msg", &body, crate::ui::retrying)?;
         let pt = crypto::open_response(&self.keys, &self.sid, seq, &resp)
             .map_err(|_| SessionError::Protocol("invalid response from server".into()))?;
         msg::decode::<ServerMsg>(&pt, msg::MAX_MESSAGE_BYTES).map_err(SessionError::Protocol)

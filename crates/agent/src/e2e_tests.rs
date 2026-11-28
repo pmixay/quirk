@@ -61,6 +61,10 @@ fn handle(stream: &mut TcpStream, id: &ServerIdentity, st: &Arc<Mutex<State>>, e
     let Some((path, body)) = read_request(stream) else { return };
     let mut s = st.lock().unwrap();
     match path.as_str() {
+        "/api/agent/pubkey" => {
+            let text = format!("{}\n", quirk_proto::b64::encode(&id.public_bytes()));
+            respond(stream, 200, text.as_bytes());
+        }
         "/api/agent/hello" => {
             let Ok((hs, pt)) = ServerHandshake::open_hello(id, &body) else {
                 respond(stream, 400, b"bad handshake");
@@ -183,7 +187,12 @@ fn full_session_against_mock_server() {
         machine_guid: "g".into(),
         elevated: false,
     };
-    let t = session::Transport::new(&format!("http://{addr}"));
+    // The agent is configured with the API base; the server serves
+    // `/api/agent/...` behind it (no doubled `/api`).
+    let base = format!("http://{addr}/api/");
+    assert!(crate::config::key_fetch_allowed(&base));
+    let t = session::Transport::new(&base);
+    assert_eq!(t.fetch_server_key(|_, _| {}).ok(), Some(pk), "key served at {{base}}/agent/pubkey");
     let (sess, acc) = match session::Session::handshake(t, pk, &hello).unwrap() {
         session::HelloOutcome::Accepted(s, a) => (s, a),
         session::HelloOutcome::Rejected(r) => panic!("rejected: {r}"),
@@ -197,15 +206,18 @@ fn full_session_against_mock_server() {
     drop(s);
 
     // Wrong PIN → authenticated rejection.
-    let t = session::Transport::new(&format!("http://{addr}"));
+    let t = session::Transport::new(&base);
     let bad = ClientHello { pin: "ZZZZZZ".into(), ..hello };
     match session::Session::handshake(t, pk, &bad).unwrap() {
         session::HelloOutcome::Rejected(r) => assert_eq!(r, "bad pin"),
         _ => panic!("expected rejection"),
     }
     // Wrong server key → identity check fails.
-    let t = session::Transport::new(&format!("http://{addr}"));
+    let t = session::Transport::new(&base);
     let other = ServerIdentity::generate().public_bytes();
     assert!(session::Session::handshake(t, other, &bad).is_err());
+    // A base without the `/api` prefix hits nothing: no silent fallback.
+    let t = session::Transport::new(&format!("http://{addr}"));
+    assert!(matches!(t.fetch_server_key(|_, _| {}), Err(session::SessionError::Status(404, _))));
     let _ = std::fs::remove_dir_all(&tmp);
 }
