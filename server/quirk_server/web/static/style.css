@@ -147,8 +147,8 @@ label { display: block; font-weight: 700; margin-bottom: 8px; }
 .b-live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pulse 1.4s infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 .circle { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 999px; font: 800 13px var(--font); }
-.circle.detect { background: var(--red); color: #2a0508; }
-.circle.warning { background: var(--amber); color: #2b1d00; }
+.circle.detect { background: #e8434f; color: #fff; }
+.circle.warning { background: #d68a0e; color: #fff; }
 .circle.info { background: var(--card-2); color: var(--text); border: 1px solid var(--border-2); }
 .circles { display: inline-flex; gap: 6px; }
 
@@ -253,7 +253,8 @@ tr.click:hover td { background: rgba(52, 230, 212, .05); }
 .finding.info .ico { background: var(--card-2); color: var(--text); border: 1px solid var(--border-2); }
 .finding.warning .ico { background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber); cursor: help; }
 .finding.detect { border-color: var(--red-line); background: var(--red-bg); }
-.finding.detect .ico { background: var(--red); color: #2a0508; }
+.finding.detect .ico { background: #e8434f; color: #fff; }
+.finding.detect .ico svg { width: 17px; height: 17px; }
 
 details.block { border: 1px solid var(--border); border-radius: 14px; background: var(--field); margin-top: 10px; }
 details.block > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 14px 16px; cursor: pointer; font-weight: 700; }

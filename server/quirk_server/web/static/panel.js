@@ -19,9 +19,9 @@
         back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
         user: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
         game: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258A4 4 0 0 0 17.32 5z"/>',
-        note: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
         bug: '<rect width="8" height="14" x="8" y="6" rx="4"/><path d="m19 7-3 2"/><path d="m5 7 3 2"/><path d="m19 19-3-2"/><path d="m5 19 3-2"/><path d="M20 13h-4"/><path d="M4 13h4"/><path d="m10 4 1 2"/><path d="m14 4-1 2"/>',
         x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+        target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1.5v4"/><path d="M12 18.5v4"/><path d="M1.5 12h4"/><path d="M18.5 12h4"/>',
     };
     function icon(name) {
         const span = document.createElement("span");
@@ -109,20 +109,15 @@
         if (!p.verdict) return null;
         return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-neutral"), text: p.verdict_label });
     }
-    function countCircles(c) {
-        if (!c) return null;
-        const out = h("span", { class: "circles" });
-        if (c.detect) out.appendChild(h("span", { class: "circle detect", "data-tip": c.detect + (c.detect > 1 ? " detects" : " detect"), text: c.detect }));
-        if (c.warning) out.appendChild(h("span", { class: "circle warning", "data-tip": c.warning + (c.warning > 1 ? " warnings" : " warning"), text: c.warning }));
-        return out.childNodes.length ? out : null;
-    }
-
     // -------------------------------------------------------------- findings
-    const ICON_TEXT = { info: "i", warning: "!", detect: "×" };
+    const ICON_TEXT = { info: "i", warning: "!" };
     const TIP = { info: "Information", warning: "Suspicious, needs attention", detect: "Detection" };
     function findingEl(f) {
+        const ico = f.severity === "detect"
+            ? h("span", { class: "ico", "data-tip": TIP.detect }, icon("target"))
+            : h("span", { class: "ico", "data-tip": TIP[f.severity], text: ICON_TEXT[f.severity] || "i" });
         return h("div", { class: "finding " + f.severity },
-            h("span", { class: "ico", "data-tip": TIP[f.severity], text: ICON_TEXT[f.severity] || "i" }),
+            ico,
             h("div", { class: "minw0" },
                 h("div", { class: "name" }, f.title, f.source ? h("span", { class: "src", text: f.source }) : null),
                 f.detail ? h("div", { class: "why", text: f.detail }) : null));
@@ -151,14 +146,12 @@
     async function renderHome() {
         stopTimers();
         S.lastHash = "";
-        const note = h("input", { class: "w-full", placeholder: "Player name or note", maxlength: "200" });
         const result = h("div");
         const createBtn = h("button", { class: "btn btn-primary w-full", type: "button" }, icon("plus"), "Create PIN");
         createBtn.addEventListener("click", async function () {
             createBtn.disabled = true;
             try {
-                const r = await api("POST", "/api/panel/pins", { note: note.value });
-                note.value = "";
+                const r = await api("POST", "/api/panel/pins", {});
                 const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); });
                 const linkBtn = iconBtn("link", "Copy site link", function () { copyWith(linkBtn, S.me.public_url, "Link"); }, "tip-left");
                 result.replaceChildren(h("div", { class: "new-pin" },
@@ -168,7 +161,6 @@
             } catch (e) { toast(e.message); }
             createBtn.disabled = false;
         });
-        note.addEventListener("keydown", function (e) { if (e.key === "Enter") createBtn.click(); });
 
         const filter = h("select", null,
             h("option", { value: "", text: "All statuses" }),
@@ -176,7 +168,7 @@
              ["lost", "Connection lost"], ["failed", "Failed"], ["expired", "Expired"], ["revoked", "Revoked"]].map(function (s) {
                 return h("option", { value: s[0], text: s[1] });
             }));
-        const searchIn = h("input", { placeholder: "Search PIN, player or note" });
+        const searchIn = h("input", { placeholder: "Search PIN or player" });
         const tbody = h("tbody");
         S.listEls = { filter: filter, search: searchIn, tbody: tbody };
         filter.addEventListener("change", loadList);
@@ -186,13 +178,12 @@
         app.replaceChildren(h("div", { class: "home-grid" },
             h("div", { class: "card" },
                 h("h2", { class: "mb", text: "New check" }),
-                h("div", { class: "field" }, note),
                 createBtn, result),
             h("div", { class: "card" },
                 h("div", { class: "card-head" }, h("h2", { text: "Checks" }),
                     h("div", { class: "list-tools" }, h("div", { class: "search" }, icon("search"), searchIn), filter)),
                 h("div", { class: "table-wrap" }, h("table", null,
-                    h("thead", null, h("tr", null, ["PIN", "Player", "Note", "Status", "Verdict", "Findings", "Created"].map(function (c) { return h("th", { text: c }); }))),
+                    h("thead", null, h("tr", null, ["PIN", "Player", "Status", "Verdict", "Created"].map(function (c) { return h("th", { text: c }); }))),
                     tbody)))));
         await loadList();
     }
@@ -208,13 +199,11 @@
                 return h("tr", { class: "click", onclick: function () { location.hash = "#/pin/" + p.pin; } },
                     h("td", { class: "pin-cell", text: p.pin }),
                     h("td", { class: "player-cell", text: p.player || "" }),
-                    h("td", { text: p.note || "" }),
                     h("td", { class: "nowrap" }, h("span", { class: "row-gap" }, statusBadge(p), running ? h("b", { class: "pct", text: p.progress_pct + "%" }) : null)),
                     h("td", null, verdictBadge(p)),
-                    h("td", null, countCircles(p.counts)),
                     h("td", { class: "nowrap", text: ago(p.created_at, data.now) }));
             }));
-            if (!data.pins.length) S.listEls.tbody.replaceChildren(h("tr", null, h("td", { colspan: "7", class: "empty", text: "No checks yet. Create a PIN to start." })));
+            if (!data.pins.length) S.listEls.tbody.replaceChildren(h("tr", null, h("td", { colspan: "5", class: "empty", text: "No checks yet. Create a PIN to start." })));
         } catch (e) { toast(e.message); }
         if (location.hash === "" || location.hash === "#/") S.timer = setTimeout(loadList, 4000);
     }
@@ -238,13 +227,23 @@
         if (live && location.hash === "#/pin/" + pin) S.timer = setTimeout(function () { renderDetail(pin); }, 2500);
     }
 
-    function timerEl(d, label) {
+    // mode "eta": estimated time until the scan finishes (from progress so far,
+    // never beyond the deadline); mode "deadline": countdown to expires_at.
+    function timerEl(d, label, mode) {
         const t = h("div", { class: "t" });
         const box = h("div", { class: "timer" }, t, h("div", { class: "l", text: label }));
         const tick = function () {
-            const left = d.expires_at - serverNow();
+            const now = serverNow();
+            const deadline = d.expires_at - now;
+            let left = deadline;
+            if (mode === "eta") {
+                const pct = Math.max(0, Math.min(100, d.progress_pct || 0));
+                const elapsed = now - (d.activated_at || now);
+                if (pct < 3 || elapsed < 5) { t.textContent = "…"; box.classList.remove("low"); return; }
+                left = Math.min(deadline, elapsed * (100 - pct) / pct);
+            }
             t.textContent = mmss(left);
-            box.classList.toggle("low", left < 180);
+            box.classList.toggle("low", deadline < 180);
         };
         tick();
         if (S.clock) clearInterval(S.clock);
@@ -263,8 +262,7 @@
             }, "danger tip-left") : null);
 
         const sub = h("div", { class: "detail-sub" },
-            d.player ? h("span", { "data-tip": "Nickname in game" }, icon("game"), d.player) : null,
-            d.note ? h("span", null, icon("note"), d.note) : null);
+            d.player ? h("span", { "data-tip": "Nickname in game" }, icon("game"), d.player) : null);
         const head = h("div", { class: "card" },
             h("div", { class: "detail-head" },
                 h("div", { class: "detail-id" },
@@ -282,11 +280,11 @@
                     h("div", { class: "stage-row" }, h("span", { class: "stage-name", text: stage }), h("span", { class: "stage-pct", text: d.progress_pct + "%" })),
                     h("div", { class: "bar" + (d.status === "lost" ? " lost" : "") }, bar),
                     d.status === "lost" ? h("div", { class: "lost-note", text: "Connection lost, waiting for the scanner to reconnect" }) : null),
-                timerEl(d, "time left"));
+                timerEl(d, "ETA", "eta"));
         } else if (d.status === "created" || d.status === "downloaded") {
             progress = h("div", { class: "card progress-card" },
                 h("div", { class: "stage-name", text: d.status === "created" ? "Waiting for the player to enter the PIN" : "Scanner downloaded, waiting for it to start" }),
-                timerEl(d, "until the PIN expires"));
+                timerEl(d, "until the PIN expires", "deadline"));
         } else if (S.clock) {
             clearInterval(S.clock); S.clock = null;
         }
