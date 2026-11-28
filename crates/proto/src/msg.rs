@@ -7,6 +7,8 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
 
+pub use crate::vm::{VmCheckResult, VmCheckSpec};
+
 /// Hard cap on decompressed message size accepted by either side.
 pub const MAX_MESSAGE_BYTES: u64 = 96 * 1024 * 1024;
 
@@ -161,6 +163,7 @@ pub enum TaskSpec {
     RegistryRead(RegistryReadSpec),
     ReadFiles(ReadFilesSpec),
     StatPaths(StatPathsSpec),
+    VmCheck(VmCheckSpec),
 }
 
 impl TaskSpec {
@@ -182,6 +185,7 @@ impl TaskSpec {
             TaskSpec::RegistryRead(_) => TaskKind::RegistryRead,
             TaskSpec::ReadFiles(_) => TaskKind::ReadFiles,
             TaskSpec::StatPaths(_) => TaskKind::StatPaths,
+            TaskSpec::VmCheck(_) => TaskKind::VmCheck,
         }
     }
 }
@@ -205,6 +209,7 @@ pub enum TaskKind {
     RegistryRead,
     ReadFiles,
     StatPaths,
+    VmCheck,
 }
 
 impl TaskKind {
@@ -226,6 +231,7 @@ impl TaskKind {
             TaskKind::RegistryRead => "registry_read",
             TaskKind::ReadFiles => "read_files",
             TaskKind::StatPaths => "stat_paths",
+            TaskKind::VmCheck => "vm_check",
         }
     }
 
@@ -247,6 +253,7 @@ impl TaskKind {
             "registry_read" => TaskKind::RegistryRead,
             "read_files" => TaskKind::ReadFiles,
             "stat_paths" => TaskKind::StatPaths,
+            "vm_check" => TaskKind::VmCheck,
             _ => return None,
         })
     }
@@ -272,6 +279,7 @@ pub enum TaskResult {
     RegistryRead(RegistryReadResult),
     ReadFiles(ReadFilesResult),
     StatPaths(StatPathsResult),
+    VmCheck(VmCheckResult),
 }
 
 impl TaskResult {
@@ -293,6 +301,7 @@ impl TaskResult {
             TaskResult::RegistryRead(_) => TaskKind::RegistryRead,
             TaskResult::ReadFiles(_) => TaskKind::ReadFiles,
             TaskResult::StatPaths(_) => TaskKind::StatPaths,
+            TaskResult::VmCheck(_) => TaskKind::VmCheck,
         }
     }
 }
@@ -993,6 +1002,7 @@ mod tests {
             TaskKind::RegistryRead,
             TaskKind::ReadFiles,
             TaskKind::StatPaths,
+            TaskKind::VmCheck,
         ] {
             assert_eq!(TaskKind::parse(k.as_str()), Some(k));
         }

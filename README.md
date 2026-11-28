@@ -40,7 +40,8 @@ detection with its justification. The player never sees results.
 3. **Handshake** — the agent connects with an X25519 handshake against the server key from the slot.
    The server checks PIN, token, the SHA-256 of the agent executable and a challenge over random byte
    ranges of the exact file it served.
-4. **Tasks** — the server sends tasks one by one (system info, processes, Java memory scan with
+4. **Tasks** — the server sends tasks one by one (virtual machine check first, see
+   [`docs/vm-detection.md`](docs/vm-detection.md), then system info, processes, Java memory scan with
    server-supplied signatures, mods, prefetch, USN journal, BAM, recycle bin, services, event logs,
    registry traces, UserAssist, game/system files, DLLs, file types, traced-file checks). The agent
    returns raw data; each result is stored immediately and analysed in the background.

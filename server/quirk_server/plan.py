@@ -88,6 +88,12 @@ def all_game_dirs(ctx: AnalysisContext) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _vm_check(ctx: AnalysisContext) -> dict:
+    from .analysis.vm import build_spec
+
+    return build_spec()
+
+
 def _system(ctx: AnalysisContext) -> dict:
     return {"kind": "system_info"}
 
@@ -348,6 +354,7 @@ def skipped_report(kind: str, error: str | None = None):
 
 
 PLAN: tuple[Step, ...] = (
+    Step("vm_check", "Checking for virtual machines", _vm_check),
     Step("system_info", "Collecting system information", _system),
     Step("processes", "Listing processes", _processes),
     Step("memory_scan", "Scanning Minecraft memory", _memory),

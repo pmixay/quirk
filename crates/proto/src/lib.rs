@@ -6,12 +6,14 @@
 //! * [`crypto`] – X25519 / HKDF-SHA256 / ChaCha20-Poly1305 channel used for
 //!   every agent <-> server message, independent of TLS.
 //! * [`msg`] – handshake, task and result messages.
+//! * [`vm`] – raw evidence of the virtual machine check.
 
 pub mod b64;
 pub mod crypto;
 pub mod embed;
 pub mod msg;
 pub mod pin;
+pub mod vm;
 
 /// Bumped whenever the wire format changes incompatibly.
 pub const PROTOCOL_VERSION: u32 = 1;
