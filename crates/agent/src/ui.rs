@@ -31,6 +31,17 @@ pub fn notices(list: &[quirk_proto::msg::Notice]) {
     imp::notices(list)
 }
 
+/// Expected seconds per plan step from the server (for the ETA); sent with
+/// every task, may be empty.
+pub fn plan_weights(weights: &[f32]) {
+    imp::plan_weights(weights)
+}
+
+/// Precise progress (0..1) of the running task, next to `progress`.
+pub fn task_fraction(fraction: f32) {
+    imp::task_fraction(fraction)
+}
+
 /// Called by the transport before a retry after a network failure.
 pub fn retrying(attempt: u32, err: &str) {
     imp::retrying(attempt, err)

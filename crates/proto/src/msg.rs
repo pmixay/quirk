@@ -96,8 +96,16 @@ pub enum ClientMsg {
     Challenge { digest_hex: String, file_size: u64 },
     /// Requests the next task without delivering a result.
     Next,
-    /// Liveness + progress for the task currently running.
-    Progress { task_id: u32, percent: u8, message: String },
+    /// Liveness + progress for the task currently running. `fraction` is the
+    /// same progress with more precision (0..1, from the collector's work
+    /// units); older agents omit it.
+    Progress {
+        task_id: u32,
+        percent: u8,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fraction: Option<f32>,
+    },
     Result { task_id: u32, elapsed_ms: u64, result: TaskResult },
     TaskFailed { task_id: u32, elapsed_ms: u64, error: String },
     /// Free-form diagnostic from the agent.
@@ -108,6 +116,8 @@ pub enum ClientMsg {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// One message per round trip: the size of the largest variant does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     Task(Task),
     Ack,
@@ -130,6 +140,10 @@ pub struct Task {
     pub step: u32,
     #[serde(default)]
     pub total: u32,
+    /// Expected duration in seconds of every plan step (index = step - 1),
+    /// used by the agent's ETA. Empty when the server does not send them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f32>,
     pub spec: TaskSpec,
     /// Notices the scanner shows to the player (e.g. no game running).
     #[serde(default)]
@@ -797,17 +811,65 @@ pub struct FileCheckSpec {
     pub roots: Vec<ScanRoot>,
     /// Lower-case extensions (with dot) to inspect, with the header prefixes
     /// (hex) considered normal for each. Files whose first bytes match none
-    /// of their extension's prefixes are reported.
+    /// of their extension's prefixes are reported. Headers are read in the
+    /// order of this list (files over 64 MiB last within an extension), so
+    /// under a time budget the extensions listed first are checked first.
     pub expected: Vec<(String, Vec<String>)>,
+    /// Upper bound on files with an inspected extension (the walk stops there).
     pub max_files: u32,
     pub max_reported: u32,
+    /// Folders not descended into (matched on the folder name, below a root).
+    #[serde(default)]
+    pub skip_dirs: Vec<SkipDir>,
+    /// Hard time limit for the whole task in milliseconds (0 = none); the
+    /// result then reports `stopped = "time_budget"`.
+    #[serde(default)]
+    pub time_budget_ms: u32,
+    /// Parallel header reads (0 = agent default; fewer on a spinning disk).
+    #[serde(default)]
+    pub threads: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkipDir {
+    /// Lower-case folder name, e.g. `node_modules`.
+    pub name: String,
+    /// Relative path that must exist inside the folder for the skip to apply
+    /// (e.g. `HEAD` for `.git`, `../package.json` for `node_modules`), so an
+    /// empty folder with a skipped name can't be used to hide files.
+    #[serde(default)]
+    pub marker: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FileCheckResult {
+    /// Files whose header was read (or could not be read).
     pub scanned: u32,
+    /// The walk ended early or not every mismatch is listed.
     pub truncated: bool,
     pub mismatches: Vec<FileMagic>,
+    /// Why the walk ended early: `time_budget`, `max_files` or `cancelled`.
+    #[serde(default)]
+    pub stopped: Option<String>,
+    /// Files with an inspected extension found by the walk.
+    #[serde(default)]
+    pub candidates: u32,
+    /// Regular files seen by the walk, any extension.
+    #[serde(default)]
+    pub files_seen: u64,
+    /// Cloud placeholders (OneDrive Files On-Demand and similar) that were
+    /// not opened, because reading them makes the sync client download them.
+    #[serde(default)]
+    pub cloud_skipped: u32,
+    /// Folders not entered: skip list matches and cloud-only folders.
+    #[serde(default)]
+    pub dirs_skipped: u32,
+    /// Files that could not be opened or read (included in `scanned`).
+    #[serde(default)]
+    pub unreadable: u32,
+    /// Every mismatch found; only `max_reported` of them are listed.
+    #[serde(default)]
+    pub mismatches_total: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1179,13 +1241,34 @@ mod tests {
 
     #[test]
     fn encode_decode_roundtrip() {
-        let msg = ClientMsg::Progress { task_id: 3, percent: 42, message: "scanning".into() };
+        let msg = ClientMsg::Progress { task_id: 3, percent: 42, message: "scanning".into(), fraction: Some(0.425) };
         let bytes = encode(&msg);
         let back: ClientMsg = decode(&bytes, 1024).unwrap();
         match back {
             ClientMsg::Progress { task_id, percent, .. } => assert_eq!((task_id, percent), (3, 42)),
             _ => panic!("wrong variant"),
         }
+    }
+
+    #[test]
+    fn additive_fields_default() {
+        // Messages from older peers lack the newer fields.
+        let p: ClientMsg = serde_json::from_str(r#"{"type":"progress","task_id":1,"percent":5,"message":""}"#).unwrap();
+        assert!(matches!(p, ClientMsg::Progress { fraction: None, .. }));
+        let t: Task = serde_json::from_str(
+            r#"{"id":1,"label":"x","spec":{"kind":"file_check","roots":[],"expected":[],"max_files":1,"max_reported":1}}"#,
+        )
+        .unwrap();
+        assert!(t.weights.is_empty());
+        match t.spec {
+            TaskSpec::FileCheck(s) => assert!(s.skip_dirs.is_empty() && s.time_budget_ms == 0 && s.threads == 0),
+            _ => panic!("wrong spec"),
+        }
+        let r: FileCheckResult = serde_json::from_str(r#"{"scanned":3,"truncated":false,"mismatches":[]}"#).unwrap();
+        assert_eq!((r.scanned, r.stopped, r.cloud_skipped), (3, None, 0));
+        // Unset optional fields stay off the wire.
+        let p = ClientMsg::Progress { task_id: 1, percent: 1, message: String::new(), fraction: None };
+        assert!(!serde_json::to_string(&p).unwrap().contains("fraction"));
     }
 
     #[test]

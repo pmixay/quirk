@@ -77,6 +77,10 @@ pub fn notices(list: &[quirk_proto::msg::Notice]) {
     }
 }
 
+pub fn plan_weights(_weights: &[f32]) {}
+
+pub fn task_fraction(_fraction: f32) {}
+
 pub fn retrying(attempt: u32, _err: &str) {
     println(&format!("  Connection problem, retrying ({attempt}/8)..."));
 }

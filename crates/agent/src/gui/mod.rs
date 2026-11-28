@@ -113,6 +113,8 @@ struct Shared {
     total: u32,
     /// When the first task started (for the ETA).
     started_at: Option<std::time::Instant>,
+    /// Weighted progress and ETA model (times relative to `started_at`).
+    eta: progress::ScanEta,
     status: String,
     /// Inline PIN-entry error.
     error: String,
@@ -135,6 +137,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     step: 0,
     total: 0,
     started_at: None,
+    eta: progress::ScanEta::new(),
     status: String::new(),
     error: String::new(),
     notices: Vec::new(),
@@ -190,9 +193,11 @@ pub fn task_started(_id: u32, label: &str, step: u32, total: u32) {
         if s.phase == Phase::Connecting {
             s.phase = Phase::Scanning;
         }
-        s.started_at.get_or_insert_with(std::time::Instant::now);
+        let now = s.started_at.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64();
         s.step = if step > 0 { step } else { s.step + 1 };
         s.total = total;
+        let step = s.step;
+        s.eta.start_step(step, total, now);
         s.task_label = label.to_string();
         s.task_pct = 0;
         s.status.clear();
@@ -203,11 +208,23 @@ pub fn progress(_id: u32, label: &str, pct: u8, _message: &str) {
     update(|s| {
         s.task_label = label.to_string();
         s.task_pct = pct.min(100);
+        s.eta.progress(pct as f64 / 100.0);
     });
 }
 
 pub fn task_finished(_id: u32, _label: &str) {
-    update(|s| s.task_pct = 100);
+    update(|s| {
+        s.task_pct = 100;
+        s.eta.finish_step();
+    });
+}
+
+pub fn plan_weights(weights: &[f32]) {
+    update(|s| s.eta.set_weights(weights));
+}
+
+pub fn task_fraction(fraction: f32) {
+    update(|s| s.eta.progress(fraction as f64));
 }
 
 pub fn notices(list: &[quirk_proto::msg::Notice]) {
@@ -389,6 +406,7 @@ fn start_worker(cfg: Config, from_entry: bool) {
         s.step = 0;
         s.total = 0;
         s.started_at = None;
+        s.eta = progress::ScanEta::new();
         s.status = "Connecting…".into();
         s.error.clear();
         s.pin_from_entry = from_entry;
@@ -1082,7 +1100,9 @@ struct View {
     pct: u8,
     step: u32,
     total: u32,
-    elapsed: Option<f64>,
+    /// Weighted overall progress (0..1) and smoothed ETA in seconds.
+    overall: Option<f64>,
+    eta: Option<u64>,
     tick: Option<u64>,
     status: String,
     error: String,
@@ -1091,7 +1111,13 @@ struct View {
 }
 
 fn snapshot() -> View {
-    let s = shared();
+    let mut s = shared();
+    let now = s.started_at.map(|t| t.elapsed().as_secs_f64());
+    let overall = s.eta.overall();
+    let eta = match (s.phase, now) {
+        (Phase::Scanning, Some(now)) => s.eta.display(now),
+        _ => None,
+    };
     View {
         phase: s.phase,
         problem: s.problem.clone(),
@@ -1100,7 +1126,8 @@ fn snapshot() -> View {
         pct: s.task_pct,
         step: s.step,
         total: s.total,
-        elapsed: s.started_at.map(|t| t.elapsed().as_secs_f64()),
+        overall,
+        eta,
         tick: scan_tick(&s),
         status: s.status.clone(),
         error: s.error.clone(),
@@ -1220,9 +1247,9 @@ unsafe fn draw_message(hdc: gdi::HDC, dpi: u32, f: &Fonts, p: &Problem) {
 /// percent, a thick gradient bar, and a separate ETA box.
 unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     let rr = |l, t, r, b| rect(l, t, r, b, dpi);
-    let overall = progress::overall_percent(v.step, v.total, v.pct);
-    // Overall progress when the server sent the plan size, else the task's.
-    let pct = overall.map_or(v.pct, |p| p.floor() as u8);
+    // Overall progress (steps weighted by expected duration) when the server
+    // sent the plan size, else the task's.
+    let pct = v.overall.map_or(v.pct, |p| (p * 100.0).floor() as u8);
     let stage = match v.phase {
         Phase::Connecting => "Connecting",
         Phase::Scanning if v.label.is_empty() => "Checking your PC",
@@ -1256,10 +1283,7 @@ unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     let eta_box = ETA_BOX.at(dpi);
     round_rect(hdc, &eta_box, sc(12, dpi), CARD2, Some(BORDER));
     text(hdc, "ETA", &RECT { top: sc(218, dpi), bottom: sc(242, dpi), ..eta_box }, f.body_bold, TEXT2, LINE_CENTER);
-    let eta = match (v.phase, overall, v.elapsed) {
-        (Phase::Scanning, Some(p), Some(e)) => progress::eta_secs(e, p),
-        _ => None,
-    };
+    let eta = if v.phase == Phase::Scanning { v.eta } else { None };
     let digits = RECT { top: sc(242, dpi), bottom: sc(292, dpi), ..eta_box };
     text(hdc, &progress::format_eta(eta), &digits, f.eta, TEXT, LINE_CENTER);
 }

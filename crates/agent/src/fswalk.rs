@@ -147,10 +147,123 @@ pub enum Flow {
     Stop,
 }
 
-/// Depth-limited walk. `max_depth` = number of directory levels below
-/// `root` to descend into (0 = only files directly in `root`). Symlinks and
-/// junctions are never followed. `skip_dir` is consulted for every
-/// directory below the root.
+/// Windows attributes of cloud placeholders (OneDrive Files On-Demand, other
+/// sync clients, HSM) whose content is not on the disk: reading such a file,
+/// or listing such a folder, makes the provider download it.
+pub const CLOUD_ONLY_ATTRIBUTES: u32 = 0x0040_0000 // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+    | 0x0004_0000 // FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | 0x0000_1000; // FILE_ATTRIBUTE_OFFLINE
+
+pub fn is_cloud_only(attributes: u32) -> bool {
+    attributes & CLOUD_ONLY_ATTRIBUTES != 0
+}
+
+/// Windows file attributes (0 on other platforms).
+pub fn file_attributes(meta: &fs::Metadata) -> u32 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// A directory entry seen by [`walk_tree`]. Name and type come from the
+/// directory listing. `metadata()` costs nothing on Windows (std's
+/// `read_dir` uses FindFirstFileExW with FindExInfoBasic and
+/// FIND_FIRST_EX_LARGE_FETCH, and size, times and attributes are served
+/// from that data); elsewhere it is one `stat`, so callers ask only when
+/// they need it.
+pub struct Entry<'a> {
+    entry: &'a fs::DirEntry,
+    meta: std::cell::OnceCell<Option<fs::Metadata>>,
+}
+
+impl Entry<'_> {
+    pub fn path(&self) -> PathBuf {
+        self.entry.path()
+    }
+
+    pub fn file_name(&self) -> std::ffi::OsString {
+        self.entry.file_name()
+    }
+
+    pub fn metadata(&self) -> Option<&fs::Metadata> {
+        self.meta.get_or_init(|| self.entry.metadata().ok()).as_ref()
+    }
+
+    /// Windows file attributes; 0 elsewhere, without a system call.
+    pub fn attributes(&self) -> u32 {
+        if cfg!(windows) {
+            self.metadata().map(file_attributes).unwrap_or(0)
+        } else {
+            0
+        }
+    }
+}
+
+/// Depth-limited walk of one tree. `max_depth` = number of directory levels
+/// below `root` to descend into (0 = only files directly in `root`).
+/// Symlinks and junctions are never followed. `enter` is asked for every
+/// folder within the depth limit (false = skip it); `on_file` sees every
+/// regular file, in directory order, before the walk descends.
+///
+/// `progress` receives the estimated fraction of the tree walked: each
+/// folder's share is split evenly between its own files and its subfolders.
+/// It needs no counting pass, never moves backwards and reaches 1 at the
+/// end. Returns false when stopped by `on_file` or cancelled.
+pub fn walk_tree(
+    root: &Path,
+    max_depth: u32,
+    ctx: &TaskCtx,
+    mut enter: impl FnMut(&Entry) -> bool,
+    mut on_file: impl FnMut(&Entry) -> Flow,
+    mut progress: impl FnMut(f64),
+) -> bool {
+    let mut stack: Vec<(PathBuf, u32, f64)> = vec![(root.to_path_buf(), 0, 1.0)];
+    let mut done = 0.0f64;
+    let mut subdirs = Vec::new();
+    while let Some((dir, depth, share)) = stack.pop() {
+        if ctx.cancelled() {
+            return false;
+        }
+        subdirs.clear();
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for de in rd.flatten() {
+                let Ok(ft) = de.file_type() else { continue };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let e = Entry { entry: &de, meta: std::cell::OnceCell::new() };
+                if ft.is_dir() {
+                    if depth < max_depth && enter(&e) {
+                        subdirs.push(de.path());
+                    }
+                } else if ft.is_file() {
+                    if let Flow::Stop = on_file(&e) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let part = share / (subdirs.len() + 1) as f64;
+        done += part;
+        // Reverse so the walk proceeds in directory order.
+        for d in subdirs.drain(..).rev() {
+            stack.push((d, depth + 1, part));
+        }
+        progress(done.min(1.0));
+    }
+    true
+}
+
+/// Depth-limited walk (see [`walk_tree`]) that passes every file's path and
+/// metadata. `skip_dir` gets each folder within the depth limit with its
+/// lower-case name.
 pub fn walk(
     root: &Path,
     max_depth: u32,
@@ -158,38 +271,17 @@ pub fn walk(
     mut skip_dir: impl FnMut(&Path, &str) -> bool,
     mut on_file: impl FnMut(&Path, &fs::Metadata) -> Flow,
 ) {
-    let mut stack: Vec<(PathBuf, u32)> = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        if ctx.cancelled() {
-            return;
-        }
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
-        let mut subdirs = Vec::new();
-        for entry in rd.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if ft.is_dir() {
-                if depth < max_depth {
-                    let name = entry.file_name().to_string_lossy().to_lowercase();
-                    if !skip_dir(&path, &name) {
-                        subdirs.push(path);
-                    }
-                }
-            } else if ft.is_file() {
-                let Ok(meta) = entry.metadata() else { continue };
-                if let Flow::Stop = on_file(&path, &meta) {
-                    return;
-                }
-            }
-        }
-        // Reverse so the walk proceeds in directory order.
-        for d in subdirs.into_iter().rev() {
-            stack.push((d, depth + 1));
-        }
-    }
+    walk_tree(
+        root,
+        max_depth,
+        ctx,
+        |e| !skip_dir(&e.path(), &e.file_name().to_string_lossy().to_lowercase()),
+        |e| match e.metadata() {
+            Some(meta) => on_file(&e.path(), meta),
+            None => Flow::Continue,
+        },
+        |_| {},
+    );
 }
 
 pub fn extension_lower(path: &Path) -> String {
@@ -248,6 +340,14 @@ mod tests {
             Flow::Continue
         });
         assert_eq!(seen, vec!["a.jar"]);
+
+        // Progress estimate: monotonic, ends at 1, one report per folder.
+        let mut marks = Vec::new();
+        let done = walk_tree(&tmp.join("users"), 5, &ctx, |_| true, |_| Flow::Continue, |f| marks.push(f));
+        assert!(done);
+        assert!(marks.windows(2).all(|w| w[0] <= w[1]), "{marks:?}");
+        assert!((marks.last().unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(marks.len(), 7, "users, alice, bob and their subfolders");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

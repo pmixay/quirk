@@ -107,7 +107,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     task_kind       TEXT,
     task_issued_at  REAL,
     created_at      INTEGER NOT NULL,
-    closed          INTEGER NOT NULL DEFAULT 0
+    closed          INTEGER NOT NULL DEFAULT 0,
+    -- Step weights sent to the agent (JSON list) and the running task's progress (0..1), for the ETA.
+    plan_weights    TEXT,
+    task_fraction   REAL
 );
 
 -- Raw task results and the server's analysis of them.
@@ -139,6 +142,13 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_pin ON events(pin_id, id);
 """
 
+#: Columns added after their table was first released: ``(table, column,
+#: declaration)``. Older databases get them through ``ALTER TABLE`` on start.
+ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("sessions", "plan_weights", "TEXT"),
+    ("sessions", "task_fraction", "REAL"),
+)
+
 
 class Database:
     def __init__(self, path: Path | str) -> None:
@@ -152,6 +162,10 @@ class Database:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
             self._migrate()
+            for table, column, decl in ADDED_COLUMNS:
+                have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         self._depth = 0
 
     #: Columns added after a table was first created (``CREATE TABLE IF NOT

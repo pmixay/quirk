@@ -34,10 +34,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import pins as P
-from . import protocol, store
+from . import eta, protocol, store
 from .analysis.context import AnalysisContext, pack_raw
 from .embed import Challenge, token_hash
-from .plan import PLAN, _arg_value, java_processes, looks_like_minecraft, skipped_report
+from .plan import PLAN, PLAN_KINDS, _arg_value, java_processes, looks_like_minecraft, skipped_report
 from .plan import notices as plan_notices
 from .store import add_event, integrity
 
@@ -330,12 +330,15 @@ class AgentService:
             if msg.get("task_id") == current:
                 step_idx = max(sess["plan_index"] - 1, 0)
                 pct = msg.get("percent") if isinstance(msg.get("percent"), int) else 0
-                overall = int((step_idx + min(max(pct, 0), 100) / 100) * 100 / len(PLAN))
+                fraction = eta.task_fraction(msg.get("fraction"), pct, sess["task_fraction"])
+                skipped = eta.skipped_steps(self.db, pin_id, PLAN_KINDS)
+                overall = eta.overall_pct(sess["plan_weights"], len(PLAN), skipped, step_idx + 1, fraction)
                 text = str(msg.get("message", ""))[:200]
                 c.execute(
                     "UPDATE pins SET progress_pct = ?, progress_msg = ? WHERE id = ?",
                     (overall, f"{PLAN[step_idx].label}: {text}" if text else PLAN[step_idx].label, pin_id),
                 )
+                c.execute("UPDATE sessions SET task_fraction = ? WHERE id = ?", (fraction, sess["id"]))
             return {"type": "ack"}
 
         if t in ("result", "task_failed"):
@@ -394,8 +397,13 @@ class AgentService:
         return {"type": "ack"}
 
     def _next_task(self, c, sess, pin_id: int, actx: AnalysisContext) -> dict:
-        row = c.execute("SELECT plan_index, next_task_id FROM sessions WHERE id = ?", (sess["id"],)).fetchone()
+        row = c.execute("SELECT plan_index, next_task_id, plan_weights FROM sessions WHERE id = ?", (sess["id"],)).fetchone()
         idx, task_id = row["plan_index"], row["next_task_id"]
+        # Step weights are fixed for the whole scan, so agent and panel agree.
+        weights_json = row["plan_weights"]
+        if weights_json is None:
+            weights_json = json.dumps(eta.plan_weights(PLAN_KINDS, self.db))
+            c.execute("UPDATE sessions SET plan_weights = ? WHERE id = ?", (weights_json, sess["id"]))
         while idx < len(PLAN):
             step = PLAN[idx]
             idx += 1
@@ -415,15 +423,17 @@ class AgentService:
                 )
                 continue
             c.execute(
-                "UPDATE sessions SET plan_index = ?, next_task_id = ?, task_id = ?, task_kind = ?, task_issued_at = ? WHERE id = ?",
+                "UPDATE sessions SET plan_index = ?, next_task_id = ?, task_id = ?, task_kind = ?, task_issued_at = ?, "
+                "task_fraction = 0 WHERE id = ?",
                 (idx, task_id + 1, task_id, step.kind, time.time(), sess["id"]),
             )
+            skipped = eta.skipped_steps(self.db, pin_id, PLAN_KINDS)
             c.execute(
                 "UPDATE pins SET current_task = ?, progress_pct = ?, progress_msg = ? WHERE id = ?",
-                (step.kind, int((idx - 1) * 100 / len(PLAN)), step.label, pin_id),
+                (step.kind, eta.overall_pct(weights_json, len(PLAN), skipped, idx, 0.0), step.label, pin_id),
             )
-            return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN), "spec": spec,
-                    "notices": plan_notices(actx)}
+            return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN),
+                    "weights": json.loads(weights_json), "spec": spec, "notices": plan_notices(actx)}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
         add_event(self.db, pin_id, "info", "Scan finished.")
         return self._close(c, sess, pin_id, P.FINISHED,
