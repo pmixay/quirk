@@ -2,9 +2,34 @@
     "use strict";
 
     const app = document.getElementById("app");
-    const S = { me: null, timer: null, openKeys: new Set(), closedKeys: new Set(), lastHash: "" };
+    const S = { me: null, timer: null, clock: null, openKeys: new Set(), closedKeys: new Set(), lastHash: "", tab: null, skew: 0 };
 
-    // ------------------------------------------------------------------ utils
+    // ----------------------------------------------------------------- icons
+    const ICONS = {
+        users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+        logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
+        refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+        ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+        copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+        link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+        check: '<polyline points="20 6 9 17 4 12"/>',
+        plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+        search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+        back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+        user: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+        game: '<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258A4 4 0 0 0 17.32 5z"/>',
+        note: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+        bug: '<rect width="8" height="14" x="8" y="6" rx="4"/><path d="m19 7-3 2"/><path d="m5 7 3 2"/><path d="m19 19-3-2"/><path d="m5 19 3-2"/><path d="M20 13h-4"/><path d="M4 13h4"/><path d="m10 4 1 2"/><path d="m14 4-1 2"/>',
+        x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    };
+    function icon(name) {
+        const span = document.createElement("span");
+        span.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + "</svg>";
+        return span.firstChild;
+    }
+
+    // ----------------------------------------------------------------- utils
     function h(tag, attrs) {
         const el = document.createElement(tag);
         if (attrs) {
@@ -24,6 +49,9 @@
         if (Array.isArray(kid)) { kid.forEach(function (k) { add(el, k); }); return; }
         el.appendChild(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     }
+    function iconBtn(name, tip, onclick, extra) {
+        return h("button", { class: "icon-btn " + (extra || ""), "data-tip": tip, "aria-label": tip, type: "button", onclick: onclick }, icon(name));
+    }
     async function api(method, url, body) {
         const opts = { method: method, headers: {} };
         if (S.me) opts.headers["X-CSRF-Token"] = S.me.csrf;
@@ -37,15 +65,20 @@
     function toast(text) {
         const t = h("div", { class: "toast", text: text });
         document.body.appendChild(t);
-        setTimeout(function () { t.remove(); }, 2600);
+        setTimeout(function () { t.remove(); }, 2400);
     }
-    function copy(text) {
-        navigator.clipboard.writeText(text).then(function () { toast("Copied " + text); }, function () { toast("Copy failed"); });
+    function copyWith(btn, text, label) {
+        navigator.clipboard.writeText(text).then(function () {
+            const old = btn.firstChild;
+            btn.classList.add("ok");
+            btn.replaceChildren(icon("check"));
+            toast(label + " copied");
+            setTimeout(function () { btn.classList.remove("ok"); btn.replaceChildren(old); }, 1400);
+        }, function () { toast("Copy failed"); });
     }
     function fmt(ts) {
-        if (!ts) return "—";
-        const d = new Date(ts * 1000);
-        return d.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        if (!ts) return "";
+        return new Date(ts * 1000).toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
     function ago(ts, now) {
         if (!ts) return "";
@@ -54,28 +87,42 @@
         const s = d < 60 ? Math.round(d) + "s" : d < 3600 ? Math.round(d / 60) + "m" : d < 172800 ? Math.round(d / 3600) + "h" : Math.round(d / 86400) + "d";
         return future ? "in " + s : s + " ago";
     }
-    function stopTimer() { if (S.timer) { clearTimeout(S.timer); S.timer = null; } }
-
-    const STATUS_CLASS = {
-        created: "b-gray", downloaded: "b-blue", in_progress: "b-blue b-live", finished: "b-green",
-        lost: "b-amber", failed: "b-red", expired: "b-gray", revoked: "b-gray",
-    };
-    const VERDICT_CLASS = { cheater: "b-red", suspicious: "b-amber", clean: "b-green" };
-    const LIVE = ["downloaded", "in_progress", "lost"];
-
-    function statusBadge(p) { return h("span", { class: "badge " + (STATUS_CLASS[p.status] || "b-gray"), text: p.status_label }); }
-    function verdictBadge(p) {
-        if (!p.verdict) return h("span", { class: "dim", text: "—" });
-        return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-gray"), title: "Score " + p.score, text: p.verdict_label });
+    function mmss(secs) {
+        secs = Math.max(0, Math.floor(secs));
+        return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+    }
+    function serverNow() { return Date.now() / 1000 + S.skew; }
+    function stopTimers() {
+        if (S.timer) { clearTimeout(S.timer); S.timer = null; }
+        if (S.clock) { clearInterval(S.clock); S.clock = null; }
     }
 
-    // ------------------------------------------------------------ findings
-    const ICON = { info: "i", warning: "!", detect: "✕" };
-    const TIP = { info: "Information", warning: "Suspicious — needs attention", detect: "Detection" };
+    const STATUS_CLASS = {
+        created: "b-neutral", downloaded: "b-aqua", in_progress: "b-aqua b-live", finished: "b-green",
+        lost: "b-amber", failed: "b-red", expired: "b-neutral", revoked: "b-neutral",
+    };
+    const VERDICT_CLASS = { cheater: "b-red", suspicious: "b-amber", clean: "b-green" };
+    const LIVE = ["created", "downloaded", "in_progress", "lost"];
+
+    function statusBadge(p) { return h("span", { class: "badge " + (STATUS_CLASS[p.status] || "b-neutral"), text: p.status_label }); }
+    function verdictBadge(p) {
+        if (!p.verdict) return null;
+        return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-neutral"), text: p.verdict_label });
+    }
+    function countCircles(c) {
+        if (!c) return null;
+        const out = h("span", { class: "circles" });
+        if (c.detect) out.appendChild(h("span", { class: "circle detect", "data-tip": c.detect + (c.detect > 1 ? " detects" : " detect"), text: c.detect }));
+        if (c.warning) out.appendChild(h("span", { class: "circle warning", "data-tip": c.warning + (c.warning > 1 ? " warnings" : " warning"), text: c.warning }));
+        return out.childNodes.length ? out : null;
+    }
+
+    // -------------------------------------------------------------- findings
+    const ICON_TEXT = { info: "i", warning: "!", detect: "×" };
+    const TIP = { info: "Information", warning: "Suspicious, needs attention", detect: "Detection" };
     function findingEl(f) {
-        const icon = h("span", { class: "ico tip", "data-tip": TIP[f.severity], text: ICON[f.severity] || "i" });
         return h("div", { class: "finding " + f.severity },
-            icon,
+            h("span", { class: "ico", "data-tip": TIP[f.severity], text: ICON_TEXT[f.severity] || "i" }),
             h("div", { class: "minw0" },
                 h("div", { class: "name" }, f.title, f.source ? h("span", { class: "src", text: f.source }) : null),
                 f.detail ? h("div", { class: "why", text: f.detail }) : null));
@@ -83,8 +130,7 @@
 
     function keyed(details, key, defaultOpen) {
         details.dataset.key = key;
-        const open = S.openKeys.has(key) || (defaultOpen && !S.closedKeys.has(key));
-        if (open) details.open = true;
+        if (S.openKeys.has(key) || (defaultOpen && !S.closedKeys.has(key))) details.open = true;
         details.addEventListener("toggle", function () {
             if (details.open) { S.openKeys.add(key); S.closedKeys.delete(key); }
             else { S.openKeys.delete(key); S.closedKeys.add(key); }
@@ -95,98 +141,92 @@
     function tableEl(t, key) {
         const head = h("tr", null, t.columns.map(function (c) { return h("th", { text: c }); }));
         const rows = t.rows.map(function (r) { return h("tr", null, r.map(function (c) { return h("td", { text: c === null || c === undefined ? "" : String(c) }); })); });
-        const label = t.title + " (" + (t.total || t.rows.length) + (t.total ? ", showing " + t.rows.length : "") + ")";
+        const label = t.title + " (" + (t.total || t.rows.length) + (t.total ? ", first " + t.rows.length : "") + ")";
         return keyed(h("details", { class: "tbl" },
             h("summary", { text: label }),
-            t.note ? h("div", { class: "small dim", text: t.note }) : null,
             h("div", { class: "table-wrap" }, h("table", null, h("thead", null, head), h("tbody", null, rows)))), key, t.open);
     }
 
-    // ---------------------------------------------------------------- home
+    // ------------------------------------------------------------------ home
     async function renderHome() {
-        stopTimer();
+        stopTimers();
         S.lastHash = "";
-        const note = h("input", { class: "w-full", placeholder: "Player name / note (optional)", maxlength: "200" });
+        const note = h("input", { class: "w-full", placeholder: "Player name or note", maxlength: "200" });
         const result = h("div");
-        const createBtn = h("button", { class: "btn btn-primary w-full", text: "Create PIN" });
+        const createBtn = h("button", { class: "btn btn-primary w-full", type: "button" }, icon("plus"), "Create PIN");
         createBtn.addEventListener("click", async function () {
             createBtn.disabled = true;
             try {
                 const r = await api("POST", "/api/panel/pins", { note: note.value });
                 note.value = "";
+                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); });
+                const linkBtn = iconBtn("link", "Copy site link", function () { copyWith(linkBtn, S.me.public_url, "Link"); }, "tip-left");
                 result.replaceChildren(h("div", { class: "new-pin" },
-                    h("div", { class: "small muted", text: "New PIN — give it to the player" }),
-                    h("div", { class: "pin", text: r.pin }),
-                    h("div", { class: "row" },
-                        h("button", { class: "btn btn-sm", text: "Copy PIN", onclick: function () { copy(r.pin); } }),
-                        h("button", { class: "btn btn-sm", text: "Copy message", onclick: function () { copy("Open " + S.me.public_url + " and enter PIN " + r.pin); } }),
-                        h("a", { class: "btn btn-sm", href: "#/pin/" + r.pin, text: "Open" })),
-                    h("div", { class: "small dim", text: "Expires " + fmt(r.expires_at) })));
+                    h("a", { class: "pin", href: "#/pin/" + r.pin, "data-tip": "Open check", text: r.pin }),
+                    h("div", { class: "acts" }, pinBtn, linkBtn)));
                 loadList();
             } catch (e) { toast(e.message); }
             createBtn.disabled = false;
         });
+        note.addEventListener("keydown", function (e) { if (e.key === "Enter") createBtn.click(); });
 
         const filter = h("select", null,
             h("option", { value: "", text: "All statuses" }),
-            ["created", "downloaded", "in_progress", "finished", "lost", "failed", "expired", "revoked"].map(function (s) {
-                return h("option", { value: s, text: s.replace("_", " ") });
+            [["created", "Not activated"], ["downloaded", "Downloaded"], ["in_progress", "In progress"], ["finished", "Finished"],
+             ["lost", "Connection lost"], ["failed", "Failed"], ["expired", "Expired"], ["revoked", "Revoked"]].map(function (s) {
+                return h("option", { value: s[0], text: s[1] });
             }));
-        const search = h("input", { class: "grow", placeholder: "Search PIN, note, host, user" });
+        const searchIn = h("input", { placeholder: "Search PIN, player or note" });
         const tbody = h("tbody");
-        S.listEls = { filter: filter, search: search, tbody: tbody };
+        S.listEls = { filter: filter, search: searchIn, tbody: tbody };
         filter.addEventListener("change", loadList);
         let st = null;
-        search.addEventListener("input", function () { clearTimeout(st); st = setTimeout(loadList, 250); });
+        searchIn.addEventListener("input", function () { clearTimeout(st); st = setTimeout(loadList, 250); });
 
-        app.replaceChildren(h("div", { class: "grid-2" },
-            h("div", null,
-                h("div", { class: "card" },
-                    h("h2", { text: "New check" }),
-                    h("p", { class: "small muted", text: "Create a PIN and give it to the player. They enter it on " + S.me.public_url +
-                        " to download the scanner. A PIN is valid " + S.me.pin_ttl_minutes + " minutes, +" + S.me.scan_extension_minutes + " minutes once the scan starts." }),
-                    h("div", { class: "field" }, h("label", { text: "Note" }), note),
-                    createBtn, result),
-                h("div", { class: "card small muted" }, h("div", null, "Agent binary: ", h("span", { class: "mono", text: S.me.agent })))),
+        app.replaceChildren(h("div", { class: "home-grid" },
             h("div", { class: "card" },
-                h("div", { class: "card-head" }, h("h2", { text: "Checks" }), h("div", { class: "row grow" }, search, filter)),
+                h("h2", { class: "mb", text: "New check" }),
+                h("div", { class: "field" }, note),
+                createBtn, result),
+            h("div", { class: "card" },
+                h("div", { class: "card-head" }, h("h2", { text: "Checks" }),
+                    h("div", { class: "list-tools" }, h("div", { class: "search" }, icon("search"), searchIn), filter)),
                 h("div", { class: "table-wrap" }, h("table", null,
-                    h("thead", null, h("tr", null, ["PIN", "Note", "Status", "Verdict", "Player", "Created", ""].map(function (c) { return h("th", { text: c }); }))),
+                    h("thead", null, h("tr", null, ["PIN", "Player", "Note", "Status", "Verdict", "Findings", "Created"].map(function (c) { return h("th", { text: c }); }))),
                     tbody)))));
         await loadList();
     }
 
     async function loadList() {
         if (!S.listEls) return;
-        stopTimer();
+        if (S.timer) { clearTimeout(S.timer); S.timer = null; }
         const q = new URLSearchParams({ status: S.listEls.filter.value, q: S.listEls.search.value });
         try {
             const data = await api("GET", "/api/panel/pins?" + q.toString());
             S.listEls.tbody.replaceChildren.apply(S.listEls.tbody, data.pins.map(function (p) {
-                const live = p.status === "in_progress" || p.status === "lost";
-                const extra = live ? h("span", null, h("span", { class: "mini-bar" }, (function () { const i = h("i"); i.style.width = p.progress_pct + "%"; return i; })()), " ", h("span", { class: "small dim", text: p.progress_pct + "%" }))
-                    : (p.status === "created" || p.status === "downloaded") ? h("span", { class: "small dim", text: "expires " + ago(p.expires_at, data.now) }) : null;
+                const running = p.status === "in_progress" || p.status === "lost";
                 return h("tr", { class: "click", onclick: function () { location.hash = "#/pin/" + p.pin; } },
                     h("td", { class: "pin-cell", text: p.pin }),
+                    h("td", { class: "player-cell", text: p.player || "" }),
                     h("td", { text: p.note || "" }),
-                    h("td", null, statusBadge(p)),
+                    h("td", { class: "nowrap" }, h("span", { class: "row-gap" }, statusBadge(p), running ? h("b", { class: "pct", text: p.progress_pct + "%" }) : null)),
                     h("td", null, verdictBadge(p)),
-                    h("td", { class: "small", text: p.username ? p.username + "@" + (p.hostname || "") : "" }),
-                    h("td", { class: "small dim nowrap", text: ago(p.created_at, data.now) + (p.created_by ? " · " + p.created_by : "") }),
-                    h("td", { class: "nowrap" }, extra));
+                    h("td", null, countCircles(p.counts)),
+                    h("td", { class: "nowrap", text: ago(p.created_at, data.now) }));
             }));
-            if (!data.pins.length) S.listEls.tbody.replaceChildren(h("tr", null, h("td", { colspan: "7", class: "dim", text: "No checks yet." })));
+            if (!data.pins.length) S.listEls.tbody.replaceChildren(h("tr", null, h("td", { colspan: "7", class: "empty", text: "No checks yet. Create a PIN to start." })));
         } catch (e) { toast(e.message); }
         if (location.hash === "" || location.hash === "#/") S.timer = setTimeout(loadList, 4000);
     }
 
-    // -------------------------------------------------------------- detail
+    // ---------------------------------------------------------------- detail
     async function renderDetail(pin) {
-        stopTimer();
+        if (S.timer) { clearTimeout(S.timer); S.timer = null; }
         S.listEls = null;
         let d;
         try { d = await api("GET", "/api/panel/pins/" + encodeURIComponent(pin)); }
-        catch (e) { app.replaceChildren(h("div", { class: "card" }, h("p", { text: e.message }), h("a", { href: "#/", text: "← Back" }))); return; }
+        catch (e) { stopTimers(); app.replaceChildren(h("div", { class: "card" }, h("p", { text: e.message }), h("a", { href: "#/", text: "Back to checks" }))); return; }
+        S.skew = d.now - Date.now() / 1000;
         const hash = JSON.stringify(d, function (k, v) { return (k === "now" || k === "last_seen_at") ? undefined : v; });
         const live = LIVE.indexOf(d.status) >= 0 || d.stages.some(function (s) { return s.state === "analyzing"; });
         if (hash !== S.lastHash) {
@@ -194,66 +234,67 @@
             const y = window.scrollY;
             app.replaceChildren(detailView(d));
             window.scrollTo(0, y);
-        } else {
-            const lc = document.getElementById("lastContact");
-            if (lc && d.last_seen_at) lc.textContent = "last contact " + ago(d.last_seen_at, d.now);
         }
         if (live && location.hash === "#/pin/" + pin) S.timer = setTimeout(function () { renderDetail(pin); }, 2500);
     }
 
-    function detailView(d) {
-        const actions = h("div", { class: "row" },
-            h("button", { class: "btn btn-sm", text: "Copy PIN", onclick: function () { copy(d.pin); } }),
-            h("a", { class: "btn btn-sm", href: "/api/panel/pins/" + d.pin + "/export", text: "Export JSON" }),
-            d.stages.some(function (s) { return s.report; }) ? h("button", { class: "btn btn-sm", text: "Re-analyze", onclick: async function () {
-                try { const r = await api("POST", "/api/panel/pins/" + d.pin + "/reanalyze"); toast("Queued " + r.queued + " stage(s)"); S.lastHash = ""; setTimeout(function () { renderDetail(d.pin); }, 800); } catch (e) { toast(e.message); }
-            } }) : null,
-            ["created", "downloaded", "in_progress", "lost"].indexOf(d.status) >= 0 ? h("button", { class: "btn btn-sm btn-danger", text: "Revoke", onclick: async function () {
-                if (!confirm("Revoke PIN " + d.pin + "? A running scan will be stopped.")) return;
-                try { await api("POST", "/api/panel/pins/" + d.pin + "/revoke"); S.lastHash = ""; renderDetail(d.pin); } catch (e) { toast(e.message); }
-            } }) : null,
-            ["in_progress", "lost"].indexOf(d.status) < 0 ? h("button", { class: "btn btn-sm btn-danger", text: "Delete", onclick: async function () {
-                if (!confirm("Delete PIN " + d.pin + " and all its results?")) return;
-                try { await api("DELETE", "/api/panel/pins/" + d.pin); location.hash = "#/"; } catch (e) { toast(e.message); }
-            } }) : null);
-
-        const head = h("div", { class: "card" },
-            h("div", { class: "detail-head" },
-                h("div", { class: "minw0" },
-                    h("a", { href: "#/", class: "small", text: "← All checks" }),
-                    h("div", { class: "row" }, h("span", { class: "detail-pin", text: d.pin }), statusBadge(d), verdictBadge(d),
-                        d.verdict ? h("span", { class: "small dim", text: "score " + d.score }) : null),
-                    d.note ? h("div", { class: "muted", text: d.note }) : null),
-                actions));
-
-        let progress = null;
-        const deadline = d.expires_at ? " · time left " + ago(d.expires_at, d.now).replace("in ", "") : "";
-        if (d.status === "in_progress" || d.status === "lost") {
-            const bar = h("i"); bar.style.width = d.progress_pct + "%";
-            progress = h("div", { class: "card" },
-                h("div", { class: "card-head" }, h("h3", { text: d.status === "lost" ? "Connection lost — showing partial results" : "Scan in progress" }),
-                    h("span", { class: "small dim", id: "lastContact", text: (d.last_seen_at ? "last contact " + ago(d.last_seen_at, d.now) : "") + deadline })),
-                h("div", { class: "bar" }, bar),
-                h("div", { class: "small muted", text: d.progress_pct + "% — " + (d.progress_msg || "") }));
-        } else if (d.status === "created" || d.status === "downloaded") {
-            progress = h("div", { class: "card muted" }, d.status === "created" ? "Waiting for the player to enter the PIN and download the scanner. " : "The scanner was downloaded; waiting for it to connect. ",
-                "PIN expires " + ago(d.expires_at, d.now) + ".");
-        }
-
-        const kv = h("dl", { class: "kv" });
-        [["Player", d.username ? d.username + "@" + (d.hostname || "") : "—"], ["IP", d.client_ip || "—"], ["Machine GUID", d.machine_guid || "—"],
-         ["Agent", d.agent_version || "—"], ["Binary check", d.challenge || "—"], ["Created", fmt(d.created_at) + (d.created_by ? " by " + d.created_by : "")],
-         ["Downloaded", fmt(d.downloaded_at)], ["Started", fmt(d.activated_at)], ["Finished", fmt(d.finished_at)]].forEach(function (p) {
-            kv.appendChild(h("dt", { text: p[0] })); kv.appendChild(h("dd", { text: p[1] }));
-        });
-        const overview = h("div", { class: "card" }, h("h3", { text: "Overview" }), kv);
-
-        return h("div", { class: "stack" }, head, progress, h("div", { class: "detail-grid" },
-            h("div", { class: "stack" }, overview, timelineView(d)),
-            findingsSwitcher(d)));
+    function timerEl(d, label) {
+        const t = h("div", { class: "t" });
+        const box = h("div", { class: "timer" }, t, h("div", { class: "l", text: label }));
+        const tick = function () {
+            const left = d.expires_at - serverNow();
+            t.textContent = mmss(left);
+            box.classList.toggle("low", left < 180);
+        };
+        tick();
+        if (S.clock) clearInterval(S.clock);
+        S.clock = setInterval(tick, 1000);
+        return box;
     }
 
-    // All findings of the scan (every stage + agent integrity), by level.
+    function detailView(d) {
+        const actions = h("div", { class: "actions" },
+            d.stages.some(function (s) { return s.report; }) ? iconBtn("refresh", "Analyze again", async function () {
+                try { await api("POST", "/api/panel/pins/" + d.pin + "/reanalyze"); toast("Analysis queued"); S.lastHash = ""; setTimeout(function () { renderDetail(d.pin); }, 800); } catch (e) { toast(e.message); }
+            }) : null,
+            ["created", "downloaded", "in_progress", "lost"].indexOf(d.status) >= 0 ? iconBtn("ban", "Revoke PIN", async function () {
+                if (!confirm("Revoke PIN " + d.pin + "? A running scan will be stopped.")) return;
+                try { await api("POST", "/api/panel/pins/" + d.pin + "/revoke"); S.lastHash = ""; renderDetail(d.pin); } catch (e) { toast(e.message); }
+            }, "danger tip-left") : null);
+
+        const sub = h("div", { class: "detail-sub" },
+            d.player ? h("span", { "data-tip": "Nickname in game" }, icon("game"), d.player) : null,
+            d.note ? h("span", null, icon("note"), d.note) : null);
+        const head = h("div", { class: "card" },
+            h("div", { class: "detail-head" },
+                h("div", { class: "detail-id" },
+                    h("a", { class: "icon-btn ghost", href: "#/", "data-tip": "All checks", "aria-label": "All checks" }, icon("back")),
+                    h("span", { class: "detail-pin", text: d.pin }), statusBadge(d), verdictBadge(d)),
+                actions),
+            sub.childNodes.length ? sub : null);
+
+        let progress = null;
+        if (d.status === "in_progress" || d.status === "lost") {
+            const bar = h("i"); bar.style.width = d.progress_pct + "%";
+            const stage = (d.progress_msg || "Starting").split(": ")[0];
+            progress = h("div", { class: "card progress-card" },
+                h("div", { class: "minw0" },
+                    h("div", { class: "stage-row" }, h("span", { class: "stage-name", text: stage }), h("span", { class: "stage-pct", text: d.progress_pct + "%" })),
+                    h("div", { class: "bar" + (d.status === "lost" ? " lost" : "") }, bar),
+                    d.status === "lost" ? h("div", { class: "lost-note", text: "Connection lost, waiting for the scanner to reconnect" }) : null),
+                timerEl(d, "time left"));
+        } else if (d.status === "created" || d.status === "downloaded") {
+            progress = h("div", { class: "card progress-card" },
+                h("div", { class: "stage-name", text: d.status === "created" ? "Waiting for the player to enter the PIN" : "Scanner downloaded, waiting for it to start" }),
+                timerEl(d, "until the PIN expires"));
+        } else if (S.clock) {
+            clearInterval(S.clock); S.clock = null;
+        }
+
+        const side = h("div", { class: "stack" }, timelineView(d), d.debug ? debugView(d) : null);
+        return h("div", { class: "stack" }, head, progress, h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
+    }
+
     function allFindings(d) {
         const out = [];
         d.integrity.forEach(function (f) { out.push(Object.assign({ source: "Agent integrity" }, f)); });
@@ -278,68 +319,73 @@
             if (tab === "details") { body.replaceChildren(detailsView(d)); return; }
             const list = all.filter(function (f) { return f.severity === tab; });
             body.replaceChildren(list.length ? h("div", { class: "findings" }, list.map(findingEl))
-                : h("p", { class: "empty", text: tab === "detect" ? "No detections." : tab === "warning" ? "No warnings." : "Nothing to show." }));
+                : h("p", { class: "empty", text: tab === "detect" ? "No detections." : tab === "warning" ? "No warnings." : "Nothing here." }));
         }
         TABS.forEach(function (t) {
-            const b = h("button", { class: "seg-btn " + t[0], "data-tab": t[0], onclick: function () { show(t[0]); } },
-                t[1], t[0] !== "details" ? h("span", { class: "n", text: count[t[0]] }) : null);
-            tabs.appendChild(b);
+            tabs.appendChild(h("button", { class: "seg-btn", type: "button", "data-tab": t[0], onclick: function () { show(t[0]); } },
+                t[1], t[0] !== "details" ? h("span", { class: "circle " + t[0], text: count[t[0]] }) : null));
         });
         show(S.tab);
         return h("div", { class: "card minw0" }, tabs, body);
     }
 
-    const STATE_BADGE = { pending: ["b-gray", "pending"], running: ["b-blue b-live", "running"], analyzing: ["b-blue", "analyzing"], done: null, error: ["b-red", "error"] };
+    const STATE_BADGE = { pending: ["b-neutral", "Waiting"], running: ["b-aqua b-live", "Running"], analyzing: ["b-aqua", "Analyzing"], error: ["b-red", "Error"] };
 
-    // Raw context per check: summary cards and tables, no findings/counters.
     function detailsView(d) {
         return h("div", null, d.stages.map(function (s) {
             const rep = s.report;
             const body = h("div", { class: "body" });
             if (!rep) {
-                body.appendChild(h("p", { class: "small muted", text: s.state === "pending" ? "Not run yet." : s.state === "running" ? "Running on the player's PC…" : "Analyzing…" }));
+                body.appendChild(h("p", { text: s.state === "pending" ? "Not run yet." : s.state === "running" ? "Running on the player's PC." : "Analyzing." }));
             } else {
-                if (rep.error) body.appendChild(h("p", { class: "small", text: rep.error }));
+                if (rep.error) body.appendChild(h("p", { text: rep.error }));
                 if (rep.summary && rep.summary.length) body.appendChild(h("div", { class: "stats" }, rep.summary.map(function (kv) {
                     return h("div", { class: "stat" }, h("div", { class: "v", text: String(kv[1]) }), h("div", { class: "l", text: kv[0] }));
                 })));
                 (rep.tables || []).forEach(function (t) { body.appendChild(tableEl(t, s.kind + ":t:" + t.title)); });
-                if (!rep.error && !(rep.summary || []).length && !(rep.tables || []).length) body.appendChild(h("p", { class: "small muted", text: "No data." }));
+                if (!rep.error && !(rep.summary || []).length && !(rep.tables || []).length) body.appendChild(h("p", { text: "No data." }));
             }
             const st = STATE_BADGE[s.state];
-            const det = h("details", { class: "stage" },
-                h("summary", null, h("span", { class: "title", text: s.title }), h("span", { class: "spacer" }),
-                    st ? h("span", { class: "badge " + st[0], text: st[1] }) : null,
-                    s.elapsed_ms ? h("span", { class: "small dim", text: (s.elapsed_ms / 1000).toFixed(1) + "s" }) : null),
-                body);
-            return keyed(det, "stage:" + s.kind, false);
+            return keyed(h("details", { class: "block" },
+                h("summary", null, h("span", { text: s.title }), h("span", { class: "spacer" }), st ? h("span", { class: "badge " + st[0], text: st[1] }) : null),
+                body), "stage:" + s.kind, false);
         }));
     }
 
-    // Compact timeline: one time label per minute, consecutive identical
-    // messages collapsed.
     function timelineView(d) {
         const list = h("div", { class: "timeline" });
         let lastMinute = "", last = null;
         d.events.forEach(function (e) {
             const minute = new Date(e.ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
             const text = e.message.replace(/^Task (\w+) failed on the agent: /, "$1 failed: ");
-            if (last && last.text === text) { last.n += 1; last.count.textContent = " ×" + last.n; return; }
+            if (last && last.text === text) { last.n += 1; last.count.textContent = "×" + last.n; return; }
             if (minute !== lastMinute) { list.appendChild(h("div", { class: "tl-time", text: minute })); lastMinute = minute; }
-            const count = h("span", { class: "dim" });
+            const count = h("span", { class: "n" });
             list.appendChild(h("div", { class: "tl-ev " + (e.level === "error" ? "error" : "") }, text, count));
             last = { text: text, n: 1, count: count };
         });
-        return keyed(h("details", { class: "card tl-card" }, h("summary", null, h("span", { class: "title", text: "Timeline" }), h("span", { class: "small dim", text: " " + d.events.length + " events" })),
-            d.events.length ? list : h("p", { class: "small muted", text: "No events yet." })), "timeline", true);
+        return h("div", { class: "card" }, h("h2", { class: "mb", text: "Timeline" }), d.events.length ? list : h("p", { text: "No events yet." }));
     }
 
-    // -------------------------------------------------------------- modals
+    function debugView(d) {
+        const x = d.debug;
+        const kv = h("dl", { class: "kv" });
+        [["PC user", x.username && x.hostname ? x.username + "@" + x.hostname : ""], ["IP", x.client_ip], ["Machine GUID", x.machine_guid],
+         ["Agent", x.agent_version], ["Binary check", x.challenge], ["Score", x.score], ["Created by", x.created_by],
+         ["Created", fmt(d.created_at)], ["Downloaded", fmt(x.downloaded_at)], ["Started", fmt(x.activated_at)],
+         ["Finished", fmt(x.finished_at)], ["Last contact", fmt(x.last_seen_at)]].forEach(function (p) {
+            if (p[1] === null || p[1] === undefined || p[1] === "") return;
+            kv.appendChild(h("dt", { text: p[0] })); kv.appendChild(h("dd", { text: String(p[1]) }));
+        });
+        return keyed(h("details", { class: "block debug" }, h("summary", null, icon("bug"), h("span", { text: "Debug (admin)" })), h("div", { class: "body" }, kv)), "debug", false);
+    }
+
+    // ---------------------------------------------------------------- modals
     function modal(title, content) {
         const bg = h("div", { class: "modal-bg" });
         const close = function () { bg.remove(); };
         bg.addEventListener("click", function (e) { if (e.target === bg) close(); });
-        bg.appendChild(h("div", { class: "card modal" }, h("div", { class: "card-head" }, h("h2", { text: title }), h("button", { class: "btn btn-ghost btn-sm", text: "✕", onclick: close })), content));
+        bg.appendChild(h("div", { class: "card modal" }, h("div", { class: "card-head" }, h("h2", { text: title }), iconBtn("x", "Close", close, "ghost tip-left")), content));
         document.body.appendChild(bg);
         return close;
     }
@@ -349,22 +395,23 @@
         async function load() {
             const data = await api("GET", "/api/panel/users");
             list.replaceChildren.apply(list, data.users.map(function (u) {
-                return h("tr", null, h("td", { text: u.username }), h("td", { text: u.is_admin ? "admin" : "moderator" }),
-                    h("td", null, u.username === S.me.username ? null : h("button", { class: "btn btn-sm btn-danger", text: "Remove", onclick: async function () {
+                return h("tr", null, h("td", { text: u.username }), h("td", { text: u.is_admin ? "Admin" : "Moderator" }),
+                    h("td", null, u.username === S.me.username ? null : iconBtn("x", "Remove " + u.username, async function () {
                         if (!confirm("Remove " + u.username + "?")) return;
                         try { await api("DELETE", "/api/panel/users/" + u.id); load(); } catch (e) { toast(e.message); }
-                    } })));
+                    }, "danger tip-left")));
             }));
         }
-        const name = h("input", { placeholder: "username" }), pw = h("input", { type: "password", placeholder: "password (10+ chars)" });
-        const adm = h("input", { type: "checkbox" });
+        const name = h("input", { class: "w-full", placeholder: "Username" }), pw = h("input", { class: "w-full", type: "password", placeholder: "Password, 10+ characters" });
+        const adm = h("input", { type: "checkbox", id: "admChk" });
         modal("Moderators", h("div", null,
             h("table", null, list),
-            h("h3", { class: "small", text: "Add account" }),
-            h("div", { class: "row" }, name, pw, h("label", null, adm, " admin"),
-                h("button", { class: "btn btn-sm btn-primary", text: "Add", onclick: async function () {
-                    try { await api("POST", "/api/panel/users", { username: name.value, password: pw.value, is_admin: adm.checked }); name.value = ""; pw.value = ""; load(); } catch (e) { toast(e.message); }
-                } }))));
+            h("h3", { class: "mt mb", text: "Add account" }),
+            h("div", { class: "field" }, name), h("div", { class: "field" }, pw),
+            h("label", { class: "check", for: "admChk" }, adm, "Admin: manages accounts and sees debug info"),
+            h("button", { class: "btn btn-primary mt", type: "button", onclick: async function () {
+                try { await api("POST", "/api/panel/users", { username: name.value, password: pw.value, is_admin: adm.checked }); name.value = ""; pw.value = ""; load(); toast("Account added"); } catch (e) { toast(e.message); }
+            } }, icon("plus"), "Add")));
         load();
     }
 
@@ -373,14 +420,14 @@
         const nw = h("input", { type: "password", class: "w-full", autocomplete: "new-password" });
         const close = modal("Change password", h("div", null,
             h("div", { class: "field" }, h("label", { text: "Current password" }), cur),
-            h("div", { class: "field" }, h("label", { text: "New password (10+ characters)" }), nw),
-            h("button", { class: "btn btn-primary", text: "Change", onclick: async function () {
-                try { await api("POST", "/api/panel/password", { current: cur.value, new: nw.value }); close(); toast("Password changed — sign in again"); setTimeout(function () { location.href = "/login"; }, 1200); }
+            h("div", { class: "field" }, h("label", { text: "New password, 10+ characters" }), nw),
+            h("button", { class: "btn btn-primary", type: "button", onclick: async function () {
+                try { await api("POST", "/api/panel/password", { current: cur.value, new: nw.value }); close(); toast("Password changed, sign in again"); setTimeout(function () { location.href = "/login"; }, 1200); }
                 catch (e) { toast(e.message); }
-            } })));
+            } }, "Change")));
     }
 
-    // -------------------------------------------------------------- boot
+    // ------------------------------------------------------------------ boot
     function route() {
         const m = location.hash.match(/^#\/pin\/([0-9A-Za-z]{6})$/);
         if (m) { S.lastHash = ""; S.tab = null; renderDetail(m[1].toUpperCase()); } else renderHome();
@@ -388,17 +435,15 @@
 
     async function boot() {
         try { S.me = await api("GET", "/api/panel/me"); } catch (e) { return; }
-        document.getElementById("who").textContent = S.me.username + (S.me.is_admin ? " (admin)" : "");
-        if (S.me.is_admin) {
-            const ub = document.getElementById("usersBtn");
-            ub.classList.remove("hidden");
-            ub.addEventListener("click", usersModal);
-        }
-        document.getElementById("pwBtn").addEventListener("click", passwordModal);
-        document.getElementById("logoutBtn").addEventListener("click", async function () {
-            await api("POST", "/api/auth/logout").catch(function () {});
-            location.href = "/login";
-        });
+        const right = document.getElementById("topRight");
+        right.replaceChildren(
+            h("span", { class: "user-chip", "data-tip": S.me.is_admin ? "Admin" : "Moderator" }, icon("user"), S.me.username),
+            S.me.is_admin ? iconBtn("users", "Moderators", usersModal) : null,
+            iconBtn("key", "Change password", passwordModal),
+            iconBtn("logout", "Sign out", async function () {
+                await api("POST", "/api/auth/logout").catch(function () {});
+                location.href = "/login";
+            }, "tip-left"));
         window.addEventListener("hashchange", route);
         route();
     }

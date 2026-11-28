@@ -37,7 +37,7 @@ from . import pins as P
 from . import protocol, store
 from .analysis.context import AnalysisContext, pack_raw
 from .embed import Challenge, token_hash
-from .plan import PLAN, skipped_report
+from .plan import PLAN, _arg_value, java_processes, looks_like_minecraft, skipped_report
 from .store import add_event, integrity
 
 log = logging.getLogger("quirk.agent")
@@ -197,8 +197,7 @@ class AgentService:
                 (P.IN_PROGRESS, now, now, ip, fields["agent_version"], fields["hostname"], fields["username"],
                  fields["machine_guid"], self.settings.scan_extension_minutes * 60, pin_id),
             )
-            add_event(self.db, pin_id, "info",
-                      f"Agent {fields['agent_version']} connected from {ip} — {fields['username']}@{fields['hostname']}")
+            add_event(self.db, pin_id, "info", "Scanner started on the player's PC.")
 
             # -- integrity checks on the hello -------------------------------
             if download is None:
@@ -309,7 +308,7 @@ class AgentService:
                 ok = isinstance(msg.get("digest_hex"), str) and msg["digest_hex"].lower() == expected
                 c.execute("UPDATE sessions SET challenge_state = ? WHERE id = ?", ("passed" if ok else "failed", sess["id"]))
                 if ok:
-                    add_event(self.db, pin_id, "info", "Binary integrity challenge passed.")
+                    add_event(self.db, pin_id, "info", "Scanner integrity verified.")
                 else:
                     integrity(self.db, pin_id, "detect", "challenge_failed",
                               "Binary integrity challenge failed: the running agent is not the unmodified copy that was downloaded.")
@@ -420,7 +419,7 @@ class AgentService:
             )
             return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN), "spec": spec}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
-        add_event(self.db, pin_id, "info", "All tasks completed.")
+        add_event(self.db, pin_id, "info", "Scan finished.")
         return self._close(c, sess, pin_id, P.FINISHED,
                            {"type": "done", "message": "Scan finished. Results were sent to your moderator."})
 
@@ -457,13 +456,16 @@ class AgentService:
                 integrity(self.db, pin_id, "detect", "debugger", "A debugger is attached to the agent process.")
         elif kind == "processes":
             procs = [p for p in r.get("processes") or [] if isinstance(p, dict)]
+            for p in java_processes(r):
+                if looks_like_minecraft(p.get("cmdline")):
+                    store.set_player_name(self.db, pin_id, _arg_value(p.get("cmdline") or "", "--username"))
             if sess["agent_pid"] and procs and not r.get("truncated"):
                 if not any(p.get("pid") == sess["agent_pid"] for p in procs):
                     integrity(self.db, pin_id, "detect", "agent_not_listed",
                               "The agent's own process is missing from the reported process list (fabricated or filtered list).")
             if procs and len(procs) < 15:
                 integrity(self.db, pin_id, "warning", "few_processes",
-                          f"Only {len(procs)} processes reported — implausibly few for a Windows desktop.")
+                          f"Only {len(procs)} processes reported, implausibly few for a Windows desktop.")
         elif kind == "memory_scan":
             requested = set()
             spec_pids = [p["pid"] for p in (actx.stage_raw("processes") or {}).get("processes", [])
@@ -477,4 +479,4 @@ class AgentService:
             scanned = sum(int(p.get("bytes_scanned") or 0) for p in r.get("processes") or [] if isinstance(p, dict))
             if server_ms > 0 and scanned / (server_ms / 1000) > 30 * 1024**3:
                 integrity(self.db, pin_id, "warning", "memory_too_fast",
-                          f"Memory scan reported {scanned >> 20} MiB in {server_ms} ms — faster than plausible.")
+                          f"Memory scan reported {scanned >> 20} MiB in {server_ms} ms, faster than plausible.")

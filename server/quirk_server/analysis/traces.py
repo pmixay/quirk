@@ -41,7 +41,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if low.endswith("\\baritone"):
             if e.get("exists"):
                 rep.add("warning", "Baritone folder present in the game directory",
-                        f"{path} — Baritone (automation) is banned on most servers.", "baritone")
+                        f"{path}, Baritone (automation) is banned on most servers.", "baritone")
             continue
         if e.get("exists"):
             present_rows.append([path, e.get("size"), fmt_ts(e.get("modified_unix"))])

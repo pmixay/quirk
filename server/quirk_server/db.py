@@ -59,7 +59,12 @@ CREATE TABLE IF NOT EXISTS pins (
     machine_guid   TEXT,
     verdict        TEXT,
     max_severity   TEXT,
-    score          INTEGER NOT NULL DEFAULT 0
+    score          INTEGER NOT NULL DEFAULT 0,
+    -- Finding counts per level (for the list) and the in-game nickname.
+    n_detect       INTEGER NOT NULL DEFAULT 0,
+    n_warning      INTEGER NOT NULL DEFAULT 0,
+    n_info         INTEGER NOT NULL DEFAULT 0,
+    player_name    TEXT
 );
 CREATE INDEX IF NOT EXISTS pins_status ON pins(status);
 CREATE INDEX IF NOT EXISTS pins_machine ON pins(machine_guid);

@@ -52,7 +52,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     flagged = []
     for path, ts, sid in entries:
         for sev, title, cat in judge_executed(path, ts, a.t0):
-            rep.add(sev, title, f"{path} — last run {fmt_ts(ts)} UTC" if ts else path, cat)
+            rep.add(sev, title, f"{path}, last run {fmt_ts(ts)} UTC" if ts else path, cat)
             flagged.append([path, fmt_ts(ts), title])
     if not entries and not raw.get("error"):
         rep.add("warning", "BAM has no entries", "The BAM service may be disabled or its data cleared.", "tamper")

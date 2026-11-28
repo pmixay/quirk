@@ -77,7 +77,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         oldest = c.get("oldest_record_unix")
         if c.get("channel") in ("Security", "System") and oldest and oldest >= a.t0:
             rep.add("detect", f"{c.get('channel')} log starts after the check began",
-                    f"Oldest record {fmt_ts(oldest)} UTC — the log was cleared during the check.", "cleared")
+                    f"Oldest record {fmt_ts(oldest)} UTC, the log was cleared during the check.", "cleared")
     rep.table("Service state changes", ["Time (UTC)", "Event", "Service", "Data"], svc_rows)
     rep.table("Defender detections", ["Time (UTC)", "Event", "Threat", "Path"], defender)
     rep.table("Log channels", ["Channel", "Enabled", "Records", "Oldest record (UTC)"],

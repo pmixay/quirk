@@ -27,7 +27,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         rows.append([path, ext, rtype, m.get("size"), m.get("magic_hex")])
         if rtype.startswith("Windows executable") and ext not in (".exe", ".dll"):
             rep.add("detect", f"Executable disguised as {ext}",
-                    f"{path} is a Windows program (MZ header) — the 'mp3/png hitbox' disguise.", "disguise")
+                    f"{path} is a Windows program (MZ header), the 'mp3/png hitbox' disguise.", "disguise")
         elif rtype == "Java class" and ext != ".class":
             rep.add("warning", f"Java class disguised as {ext}", path, "disguise")
         elif rtype == "ZIP/JAR archive" and ext in (".dll", ".exe", ".png", ".mp3", ".jpg"):

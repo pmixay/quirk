@@ -8,14 +8,14 @@ import re
 import time
 
 from .db import Database
-from .report import max_severity, score, verdict_for
+from .report import max_severity, normalize_severity, score, verdict_for
 
 VERDICTS = ("clean", "suspicious", "cheater")
 VERDICT_LABELS = {
     "cheater": "Cheater",
     "suspicious": "Suspicious",
     "clean": "Clean",
-    None: "—",
+    None: "",
 }
 
 
@@ -62,8 +62,25 @@ def recompute_verdict(db: Database, pin_id: int) -> str | None:
     verdict = verdict_for(total)
     if verdict == "clean" and status != "finished":
         verdict = None  # not enough data yet to call it clean
-    db.execute("UPDATE pins SET verdict = ?, max_severity = ?, score = ? WHERE id = ?", (verdict, top, total, pin_id))
+    counts = {"info": 0, "warning": 0, "detect": 0}
+    for s, _, _ in findings:
+        n = normalize_severity(s)
+        if n:
+            counts[n] += 1
+    db.execute(
+        "UPDATE pins SET verdict = ?, max_severity = ?, score = ?, n_detect = ?, n_warning = ?, n_info = ? WHERE id = ?",
+        (verdict, top, total, counts["detect"], counts["warning"], counts["info"], pin_id),
+    )
     return verdict
+
+
+_NICK = re.compile(r"^[A-Za-z0-9_]{2,16}$")
+
+
+def set_player_name(db: Database, pin_id: int, name: str | None) -> None:
+    """Stores the in-game nickname (first valid one wins)."""
+    if name and _NICK.match(name):
+        db.execute("UPDATE pins SET player_name = COALESCE(player_name, ?) WHERE id = ?", (name, pin_id))
 
 
 _SECRET_ARGS = re.compile(r"(--(?:accessToken|session|uuid|xuid|clientId)\s+)(\"[^\"]*\"|\S+)", re.IGNORECASE)

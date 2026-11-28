@@ -24,11 +24,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         ext = extension(path)
         hits = [h for h in match_exec_name(path) if h.severity == "detect"]
         if hits:
-            rep.add("detect", f"{hits[0].label} file in the Recycle Bin", f"{path} — deleted {fmt_ts(ts)} UTC", "cheat_name")
+            rep.add("detect", f"{hits[0].label} file in the Recycle Bin", f"{path}, deleted {fmt_ts(ts)} UTC", "cheat_name")
         if ts and ts >= a.t0 and ext in _EXEC_ARCHIVES:
             during.append(path)
         elif ext == ".jar" and mods_dir(path) and not hits:
-            rep.add("info", "Mod deleted to the Recycle Bin", f"{path} — {fmt_ts(ts)} UTC", "mods")
+            rep.add("info", "Mod deleted to the Recycle Bin", f"{path}, {fmt_ts(ts)} UTC", "mods")
     if during:
         rep.add("detect", "Executables/archives deleted during the check",
                 f"{len(during)} item(s) moved to the Recycle Bin after the PIN was issued, e.g. {during[0]}", "tamper")

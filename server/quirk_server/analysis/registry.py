@@ -88,11 +88,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 dialog_rows.append([source, ext, n, fmt_ts(written)])
                 for h in match_exec_name(n):
                     if h.severity == "detect":
-                        rep.add("detect", f"{h.label} file was opened ({source})", f"{n} — key last written {fmt_ts(written)} UTC", "cheat_name")
+                        rep.add("detect", f"{h.label} file was opened ({source})", f"{n}, key last written {fmt_ts(written)} UTC", "cheat_name")
             if ext in ("dll", ".dll") and names and written:
                 if written >= a.t0:
                     rep.add("warning", "A DLL was picked in a file dialog during the check",
-                            f"Last selected {fmt_ts(written)} UTC: {names[0]} — injectors select DLLs this way.", "dll_dialog")
+                            f"Last selected {fmt_ts(written)} UTC: {names[0]}, injectors select DLLs this way.", "dll_dialog")
                 else:
                     rep.add("info", "A DLL was picked in a file dialog",
                             f"Last at {fmt_ts(written)} UTC ({names[0]}).", "dll_dialog")

@@ -3,21 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>quirk — moderator login</title>
+<title>quirk: moderator sign in</title>
+<link rel="icon" href="/static/img/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <main class="center-wrap">
-  <div class="card public-card">
-    <div class="brand">
-      <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="21.5"/><path d="M11 28l5.5-8 4 6 5-9 4.5 7 3-4 4 5"/></svg>
-      <span>quirk</span>
-    </div>
-    <p>Moderator sign in</p>
-    <form id="loginForm" class="text-left">
+  <div class="card login-card">
+    <a class="logo lg" href="/" aria-label="quirk"><img class="mark" src="/static/img/logo.svg" alt=""><span class="word">quirk</span></a>
+    <form id="loginForm">
       <div class="field"><label for="username">Username</label><input class="w-full" id="username" autocomplete="username" required></div>
       <div class="field"><label for="password">Password</label><input class="w-full" id="password" type="password" autocomplete="current-password" required></div>
-      <button class="w-full btn btn-primary btn-lg" type="submit">Sign in</button>
+      <button class="btn btn-primary w-full" type="submit">Sign in</button>
     </form>
     <div id="msg" class="msg error" role="status"></div>
   </div>

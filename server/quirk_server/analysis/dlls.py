@@ -57,7 +57,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if d.get("modified_unix") and d["modified_unix"] >= a.t0:
             reasons.append(("info", "modified during the check"))
         for sev, why in reasons:
-            rep.add(sev, f"Suspicious DLL: {basename(path)}", f"{why} — {path}", "dll")
+            rep.add(sev, f"Suspicious DLL: {basename(path)}", f"{why}, {path}", "dll")
         if reasons:
             flagged.append([path, size, fmt_ts(d.get("modified_unix")), "; ".join(r[1] for r in reasons)])
         rows.append([path, size, "yes" if d.get("mz") else "no", fmt_ts(d.get("modified_unix"))])

@@ -14,7 +14,7 @@ jobs:
     name: Agent (quirk.exe)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -32,12 +32,13 @@ jobs:
           print(f"quirk.exe: {len(data)} bytes, embed marker found {n} time(s)")
           assert n == 1, "the server can only patch a binary with exactly one embed marker"
 
-      # upload-artifact zips what it uploads: the downloaded archive contains
-      # nothing but quirk.exe.
-      - uses: actions/upload-artifact@v4
+      # archive: true zips the upload, so the downloaded artifact is a zip that
+      # contains nothing but quirk.exe.
+      - uses: actions/upload-artifact@v7
         with:
           name: quirk-agent-windows-x64
           path: target/release/quirk.exe
+          archive: true
           if-no-files-found: error
           compression-level: 9
 
@@ -45,7 +46,7 @@ jobs:
     name: Tests (Rust + server)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -54,11 +55,13 @@ jobs:
       - name: Rust tests
         run: cargo test --locked --workspace
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.14"
+          working-directory: server
 
       - name: Server tests
         working-directory: server
         run: |
-          uv python install 3.14
-          uv sync --locked --python 3.14
-          uv run --python 3.14 pytest -q
+          uv sync --locked
+          uv run pytest -q

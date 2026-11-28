@@ -97,7 +97,7 @@ class Core:
                                  (now - s.lost_after_secs,)):
             self.db.execute("UPDATE pins SET status = 'lost' WHERE id = ?", (row["id"],))
             store.add_event(self.db, row["id"], "error",
-                            f"No contact from the agent for {now - row['last_seen_at']} s — it may have crashed or been closed. "
+                            f"No contact from the agent for {now - row['last_seen_at']} s, it may have crashed or been closed. "
                             "Partial results are kept.")
         for row in self.db.query("SELECT id FROM pins WHERE status IN ('in_progress','lost') AND expires_at < ?", (now,)):
             self.db.execute("UPDATE pins SET status = 'failed', finished_at = ?, current_task = NULL WHERE id = ?", (now, row["id"]))
@@ -147,13 +147,28 @@ def pin_summary(row: Any) -> dict[str, Any]:
         "last_seen_at": row["last_seen_at"],
         "progress_pct": row["progress_pct"],
         "progress_msg": row["progress_msg"],
-        "hostname": row["hostname"],
-        "username": row["username"],
-        "client_ip": row["client_ip"],
+        "player": row["player_name"],
+        "counts": {"detect": row["n_detect"], "warning": row["n_warning"], "info": row["n_info"]},
         "verdict": verdict,
         "verdict_label": store.VERDICT_LABELS.get(verdict, verdict),
         "score": row["score"],
+    }
+
+
+def debug_info(row: Any) -> dict[str, Any]:
+    """Technical details shown to admins only."""
+    return {
+        "hostname": row["hostname"],
+        "username": row["username"],
+        "client_ip": row["client_ip"],
+        "agent_version": row["agent_version"],
+        "machine_guid": row["machine_guid"],
         "created_by": row["created_by_name"] if "created_by_name" in row.keys() else None,
+        "downloaded_at": row["downloaded_at"],
+        "activated_at": row["activated_at"],
+        "finished_at": row["finished_at"],
+        "last_seen_at": row["last_seen_at"],
+        "score": row["score"],
     }
 
 
@@ -273,7 +288,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             c.execute("UPDATE pins SET status = 'downloaded', downloaded_at = COALESCE(downloaded_at, ?) "
                       "WHERE id = ? AND status IN ('created','downloaded')", (now, row["id"]))
-        store.add_event(core.db, row["id"], "info", f"Agent downloaded from {ip}.")
+        store.add_event(core.db, row["id"], "info", "Scanner downloaded.")
         name = P.download_filename(row["pin"])
         return Response(
             patched.data,
@@ -339,7 +354,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "username": user.username, "is_admin": user.is_admin, "csrf": user.csrf,
             "pin_ttl_minutes": settings.pin_ttl_minutes, "scan_extension_minutes": settings.scan_extension_minutes,
-            "agent": core.agent_binary.status(), "public_url": settings.public_url,
+            "public_url": settings.public_url,
         }
 
     @app.get("/api/panel/pins")
@@ -350,8 +365,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sql += " AND p.status = ?"
             params.append(status)
         if q:
-            sql += " AND (p.pin LIKE ? OR p.note LIKE ? OR p.hostname LIKE ? OR p.username LIKE ?)"
-            params += [f"%{q[:64]}%"] * 4
+            sql += " AND (p.pin LIKE ? OR p.note LIKE ? OR p.player_name LIKE ?)"
+            params += [f"%{q[:64]}%"] * 3
         sql += " ORDER BY p.id DESC LIMIT ?"
         params.append(max(1, min(limit, 1000)))
         return {"pins": [pin_summary(r) for r in core.db.query(sql, params)], "now": store.now()}
@@ -374,7 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             raise HTTPException(500, "could not allocate a PIN")
         pid = core.db.scalar("SELECT id FROM pins WHERE pin = ?", (pin,))
-        store.add_event(core.db, pid, "info", f"PIN created by {user.username} (valid {ttl} min, +{settings.scan_extension_minutes} min once the scan starts).")
+        store.add_event(core.db, pid, "info", f"PIN created by {user.username}.")
         return {"pin": pin, "expires_at": now + ttl * 60}
 
     def _pin_row(pin: str) -> Any:
@@ -427,18 +442,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 counts[f["severity"]] = counts.get(f["severity"], 0) + 1
         for f in integrity:
             counts[f["severity"]] += 1
-        return {
+        out = {
             **pin_summary(row),
-            "agent_version": row["agent_version"],
-            "machine_guid": row["machine_guid"],
-            "downloaded_at": row["downloaded_at"],
-            "challenge": sess["challenge_state"] if sess else None,
             "counts": counts,
             "integrity": integrity,
             "stages": stages,
-            "events": [e for e in events if e["level"] != "integrity"],
+            "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             "now": store.now(),
         }
+        if user.is_admin:
+            out["debug"] = {**debug_info(row), "challenge": sess["challenge_state"] if sess else None}
+        return out
 
     @app.post("/api/panel/pins/{pin}/revoke")
     def revoke(pin: str, user: User) -> dict:
@@ -447,14 +461,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "PIN is already final")
         core.db.execute("UPDATE pins SET status = 'revoked', finished_at = ? WHERE id = ?", (store.now(), row["id"]))
         store.add_event(core.db, row["id"], "info", f"Revoked by {user.username}.")
-        return {"ok": True}
-
-    @app.delete("/api/panel/pins/{pin}")
-    def delete_pin(pin: str, user: User) -> dict:
-        row = _pin_row(pin)
-        if row["status"] in P.LIVE:
-            raise HTTPException(409, "revoke the running scan first")
-        core.db.execute("DELETE FROM pins WHERE id = ?", (row["id"],))
         return {"ok": True}
 
     @app.post("/api/panel/pins/{pin}/reanalyze")
@@ -466,7 +472,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "queued": len(kinds)}
 
     @app.get("/api/panel/pins/{pin}/export")
-    def export(pin: str, user: User) -> Response:
+    def export(pin: str, user: Admin) -> Response:
+        """Full raw dump for debugging (admins only, no UI)."""
         row = _pin_row(pin)
         data = {"pin": pin_summary(row), "results": {}, "events": []}
         for r in core.db.query("SELECT * FROM results WHERE pin_id = ?", (row["id"],)):

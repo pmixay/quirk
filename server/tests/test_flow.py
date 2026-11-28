@@ -214,7 +214,7 @@ def test_full_clean_scan(env):
     wait_analysis(core, pin)
     d = client.get(f"/api/panel/pins/{pin}").json()
     assert d["status"] == "finished"
-    assert d["challenge"] == "passed"
+    assert d["debug"]["challenge"] == "passed"
     assert d["counts"]["detect"] == 0, [f for s in d["stages"] for f in (s.get("report") or {}).get("findings", []) if f["severity"] == "detect"]
     assert d["verdict"] == "clean", d["integrity"]
     # Launcher secrets never reach storage.

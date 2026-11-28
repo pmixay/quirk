@@ -35,7 +35,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             if started >= a.t0:
                 rep.add("detect" if name in ("EventLog", "PcaSvc", "DPS", "bam") else "warning",
                         f"Service {name} was restarted during the check",
-                        f"Its process started {fmt_ts(started)} UTC, after the PIN was issued — restarting it drops in-memory traces.",
+                        f"Its process started {fmt_ts(started)} UTC, after the PIN was issued, restarting it drops in-memory traces.",
                         "restart")
             elif started - a.boot > RESTART_GRACE_SECS and name in ("EventLog", "PcaSvc", "DPS"):
                 rep.add("warning", f"Service {name} was restarted after boot",

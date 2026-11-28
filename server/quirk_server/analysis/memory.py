@@ -82,7 +82,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             rep.add(severity, f"{s.client} signature in {label}",
                     f"'{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}. Context: {sample}",
                     "signature")
-        rep.table(f"Signature hits — {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True)
+        rep.table(f"Signature hits, {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True)
 
         # -- loaded / unloaded modules ----------------------------------------
         mod_rows = []
@@ -108,7 +108,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             if reasons:
                 mod_rows.append([m.get("name"), path, int(m.get("size") or 0), "yes" if m.get("has_version_info") else "no",
                                  "; ".join(r[1] for r in reasons)])
-        rep.table(f"Flagged modules — {label}", ["Name", "Path", "Size", "Version info", "Reasons"], mod_rows)
+        rep.table(f"Flagged modules, {label}", ["Name", "Path", "Size", "Version info", "Reasons"], mod_rows)
 
         unl_rows = []
         for u in p.get("unloaded_modules") or []:
@@ -122,13 +122,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 rep.add("warning", f"Unloaded DLL with the size of a known cheat in {label}",
                         f"{u.get('name')} ({u.get('size')} bytes)", "module")
             unl_rows.append([u.get("name"), hex(int(u.get("base") or 0)), int(u.get("size") or 0), reason])
-        rep.table(f"Recently unloaded DLLs — {label}", ["Name", "Base", "Size", "Note"], unl_rows)
+        rep.table(f"Recently unloaded DLLs, {label}", ["Name", "Base", "Size", "Note"], unl_rows)
 
         # -- injection indicators -------------------------------------------
         for r in p.get("private_pe") or []:
             rep.add("detect", f"Manually mapped PE image in {label}",
                     f"Private executable memory at {hex(int(r.get('base') or 0))} ({int(r.get('size') or 0)} bytes) starts with a PE header "
-                    "— typical for injected DLLs that hide from the module list.", "injection")
+                    " typical for injected DLLs that hide from the module list.", "injection")
         for r in p.get("unlisted_images") or []:
             path = r.get("mapped_path") or "?"
             if in_windows_dir(path) or path.lower().endswith((".mui", ".nls")):
@@ -151,9 +151,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                            "expensive", "neverhook", "deadcode", "doomsday", "rusherhack", "thunderhack", "aristois"}:
                     rep.add("detect", f"Cheat client name in the game window title ({label})", title, "window")
                     break
-        rep.table(f"Window titles — {label}", ["Title"], [[t] for t in p.get("window_titles") or []])
+        rep.table(f"Window titles, {label}", ["Title"], [[t] for t in p.get("window_titles") or []])
         rep.table(
-            f"Modules — {label}",
+            f"Modules, {label}",
             ["Name", "Path", "Size", "Version info"],
             [[m.get("name"), m.get("path"), int(m.get("size") or 0), "yes" if m.get("has_version_info") else "no"]
              for m in p.get("modules") or []],

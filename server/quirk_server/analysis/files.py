@@ -91,7 +91,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             m = _LOCAL_CONNECT.search(text)
             if m:
                 rep.add("warning", "Game connected through a local proxy",
-                        f"'{m.group(0).strip()}' in {path} — local proxies are used by packet cheats (e.g. Takker).", "logs")
+                        f"'{m.group(0).strip()}' in {path}, local proxies are used by packet cheats (e.g. Takker).", "logs")
             accounts.update(_SETTING_USER.findall(text))
 
         elif name in ("launcher_profiles.json", "tlauncherprofiles.json", "tlauncher-2.0.properties"):
@@ -127,6 +127,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     if accounts:
         rep.add("info", "Minecraft accounts seen in logs", ", ".join(sorted(accounts)[:20]), "accounts")
+        from ..store import set_player_name
+
+        set_player_name(ctx.db, ctx.pin_id, sorted(accounts)[0] if len(accounts) == 1 else None)
     rep.stat("Files read", len(files))
     rep.table("PCA launch records", ["Program", "Time", "File"], pca_rows, cap=400)
     rep.table("Files", ["Path", "Size", "Modified (UTC)", "Truncated"],

@@ -58,13 +58,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if header and exe_part:
             h, n = header.upper(), exe_part.upper()
             if not (h == n or (len(h) >= 29 and n.startswith(h)) or (len(n) >= 29 and h.startswith(n))):
-                reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname} — Windows never renames prefetch files"))
+                reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname}, Windows never renames prefetch files"))
         exe_name = header or exe_part
         cls = extension_class(exe_name)
         if cls == "data":
-            reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name} — {fname}"))
+            reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name}, {fname}"))
         elif cls == "unusual":
-            reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name} — {fname}"))
+            reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name}, {fname}"))
         if has_invisible_chars(fname):
             reasons.append(("detect", "Invisible characters in a program name", fname))
         for hit in match_exec_name(exe_name):
@@ -74,9 +74,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 sev = "detect" if during else ("detect" if recent else "warning")
                 when = f"last run {fmt_ts(last)} UTC" if last else "run time unknown"
                 title = f"{hit.label} was run" + (" during the check" if during else "" if recent else " (more than 14 days ago)")
-                reasons.append((sev, title, f"{exe_name} — {when} — {fname}"))
+                reasons.append((sev, title, f"{exe_name}, {when}, {fname}"))
             else:
-                reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name} — {fname}"))
+                reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name}, {fname}"))
 
         if _JAVA_PF.match(fname):
             for ref in f.get("references") or []:
