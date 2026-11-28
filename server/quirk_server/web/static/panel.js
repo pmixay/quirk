@@ -737,7 +737,7 @@
         try { S.me = await api("GET", "/api/panel/me"); } catch (e) { return; }
         const right = document.getElementById("topRight");
         right.replaceChildren(
-            h("span", { class: "user-chip", "data-tip": S.me.is_admin ? "Admin" : "Moderator" }, icon("user"), S.me.username),
+            h("span", { class: "user-chip", "data-tip": (S.me.is_admin ? "Admin " : "Moderator ") + S.me.username }, icon("user"), h("span", { class: "uname", text: S.me.username })),
             h("a", { class: "icon-btn", id: "modsBtn", href: "#/mods", "data-tip": "Mod scanner", "aria-label": "Mod scanner" }, icon("package")),
             S.me.is_admin ? iconBtn("users", "Moderators", usersModal) : null,
             iconBtn("key", "Change password", passwordModal),
