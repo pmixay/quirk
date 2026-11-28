@@ -1,0 +1,305 @@
+{
+ "ok": true,
+ "error": null,
+ "probe_version": 1,
+ "jvmti_version": 806682624,
+ "properties": [
+  [
+   "java.version",
+   "21.0.13.1"
+  ],
+  [
+   "java.vm.name",
+   "OpenJDK 64-Bit Server VM"
+  ],
+  [
+   "sun.java.command",
+   "quirktest.ProbeTarget /tmp/quirk-probe-test-27867/cheat /tmp/quirk-probe-test-27867/legit.jar"
+  ]
+ ],
+ "property_keys": [],
+ "loaders": [
+  {
+   "id": 0,
+   "class_name": "",
+   "name": null,
+   "parent": null,
+   "source": null,
+   "classes": 908
+  },
+  {
+   "id": 1,
+   "class_name": "java.net.URLClassLoader",
+   "name": null,
+   "parent": 3,
+   "source": null,
+   "classes": 1
+  },
+  {
+   "id": 2,
+   "class_name": "quirktest.ProbeTarget$InjectLoader",
+   "name": null,
+   "parent": 3,
+   "source": 1,
+   "classes": 3
+  },
+  {
+   "id": 3,
+   "class_name": "jdk.internal.loader.ClassLoaders$AppClassLoader",
+   "name": "app",
+   "parent": 4,
+   "source": null,
+   "classes": 6
+  },
+  {
+   "id": 4,
+   "class_name": "jdk.internal.loader.ClassLoaders$PlatformClassLoader",
+   "name": "platform",
+   "parent": 0,
+   "source": null,
+   "classes": 0
+  }
+ ],
+ "sources": [
+  "file:/tmp/quirk-probe-test-27867/legit.jar",
+  "file:/tmp/quirk-probe-test-27867/main/",
+  "file:/tmp/quirk-probe-test-27867/agent.jar"
+ ],
+ "packages": [
+  {
+   "name": "com.example.legit",
+   "loader": 1,
+   "source": 0,
+   "classes": [
+    "Helper"
+   ],
+   "hidden": 0
+  },
+  {
+   "name": "net.ccbluex.liquidbounce.features.module.modules.combat",
+   "loader": 2,
+   "source": null,
+   "classes": [
+    "AutoClicker",
+    "ClickGui",
+    "KillAura"
+   ],
+   "hidden": 0
+  },
+  {
+   "name": "quirktest",
+   "loader": 3,
+   "source": null,
+   "classes": [],
+   "hidden": 2
+  },
+  {
+   "name": "quirktest",
+   "loader": 3,
+   "source": 1,
+   "classes": [
+    "ProbeTarget$InjectLoader",
+    "ProbeTarget"
+   ],
+   "hidden": 0
+  },
+  {
+   "name": "quirktest.agent",
+   "loader": 3,
+   "source": 2,
+   "classes": [
+    "TestAgent$TestTransformer",
+    "TestAgent"
+   ],
+   "hidden": 0
+  }
+ ],
+ "classes_total": 918,
+ "classes_scanned": 10,
+ "hits": [
+  {
+   "signature": 1,
+   "class": "net.ccbluex.liquidbounce.features.module.modules.combat.AutoClicker",
+   "loader": 2,
+   "source": null,
+   "context": "Cnet/ccbluex/liquidbounce/features/module/modules/combat/AutoClicker"
+  },
+  {
+   "signature": 1,
+   "class": "net.ccbluex.liquidbounce.features.module.modules.combat.ClickGui",
+   "loader": 2,
+   "source": null,
+   "context": "@net/ccbluex/liquidbounce/features/module/modules/combat/ClickGui"
+  },
+  {
+   "signature": 2,
+   "class": "net.ccbluex.liquidbounce.features.module.modules.combat.KillAura",
+   "loader": 2,
+   "source": null,
+   "context": "LiquidBounce b100 KillAura"
+  },
+  {
+   "signature": 1,
+   "class": "net.ccbluex.liquidbounce.features.module.modules.combat.KillAura",
+   "loader": 2,
+   "source": null,
+   "context": "@net/ccbluex/liquidbounce/features/module/modules/combat/KillAura"
+  }
+ ],
+ "agents": {
+  "instrumentation_loaded": true,
+  "instances": 1,
+  "transformers": [
+   {
+    "class": "quirktest.agent.TestAgent$TestTransformer",
+    "loader": 3,
+    "source": 2,
+    "can_retransform": true
+   }
+  ],
+  "error": null
+ },
+ "threads": [
+  {
+   "name": "main",
+   "daemon": false,
+   "priority": 5,
+   "group": "main",
+   "context_loader": 3,
+   "state": 225,
+   "frames": [
+    "java.lang.Thread.sleep0",
+    "java.lang.Thread.sleep",
+    "quirktest.ProbeTarget.main"
+   ]
+  },
+  {
+   "name": "Reference Handler",
+   "daemon": true,
+   "priority": 10,
+   "group": "system",
+   "context_loader": null,
+   "state": 5,
+   "frames": [
+    "java.lang.ref.Reference.waitForReferencePendingList",
+    "java.lang.ref.Reference.processPendingReferences",
+    "java.lang.ref.Reference$ReferenceHandler.run"
+   ]
+  },
+  {
+   "name": "Finalizer",
+   "daemon": true,
+   "priority": 8,
+   "group": "system",
+   "context_loader": null,
+   "state": 401,
+   "frames": [
+    "java.lang.Object.wait0",
+    "java.lang.Object.wait",
+    "java.lang.Object.wait",
+    "java.lang.ref.NativeReferenceQueue.await",
+    "java.lang.ref.ReferenceQueue.remove0",
+    "java.lang.ref.NativeReferenceQueue.remove",
+    "java.lang.ref.Finalizer$FinalizerThread.run"
+   ]
+  },
+  {
+   "name": "Signal Dispatcher",
+   "daemon": true,
+   "priority": 9,
+   "group": "system",
+   "context_loader": null,
+   "state": 5,
+   "frames": []
+  },
+  {
+   "name": "Common-Cleaner",
+   "daemon": true,
+   "priority": 8,
+   "group": "InnocuousThreadGroup",
+   "context_loader": null,
+   "state": 673,
+   "frames": [
+    "jdk.internal.misc.Unsafe.park",
+    "java.util.concurrent.locks.LockSupport.parkNanos",
+    "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await",
+    "java.lang.ref.ReferenceQueue.await",
+    "java.lang.ref.ReferenceQueue.remove0",
+    "java.lang.ref.ReferenceQueue.remove",
+    "jdk.internal.ref.CleanerImpl.run",
+    "java.lang.Thread.runWith",
+    "java.lang.Thread.run",
+    "jdk.internal.misc.InnocuousThread.run"
+   ]
+  },
+  {
+   "name": "Notification Thread",
+   "daemon": true,
+   "priority": 9,
+   "group": "system",
+   "context_loader": 3,
+   "state": 5,
+   "frames": []
+  },
+  {
+   "name": "cheat-thread",
+   "daemon": true,
+   "priority": 5,
+   "group": "main",
+   "context_loader": 3,
+   "state": 225,
+   "frames": [
+    "java.lang.Thread.sleep0",
+    "java.lang.Thread.sleep",
+    "net.ccbluex.liquidbounce.features.module.modules.combat.KillAura.run",
+    "java.lang.invoke.DirectMethodHandle$Holder.invokeStatic",
+    "java.lang.invoke.LambdaForm$MH.0x00007f7cdc009000.invoke",
+    "java.lang.invoke.Invokers$Holder.invokeExact_MT",
+    "jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl",
+    "jdk.internal.reflect.DirectMethodHandleAccessor.invoke",
+    "java.lang.reflect.Method.invoke",
+    "quirktest.ProbeTarget.lambda$main$1",
+    "quirktest.ProbeTarget$$Lambda.0x00007f7cdc003728.run",
+    "java.lang.Thread.runWith",
+    "java.lang.Thread.run"
+   ]
+  },
+  {
+   "name": "Attach Listener",
+   "daemon": true,
+   "priority": 9,
+   "group": "system",
+   "context_loader": null,
+   "state": 5,
+   "frames": []
+  }
+ ],
+ "timings": [
+  [
+   "attach",
+   0
+  ],
+  [
+   "classes",
+   3
+  ],
+  [
+   "agents",
+   1
+  ],
+  [
+   "threads",
+   0
+  ],
+  [
+   "loaders",
+   0
+  ],
+  [
+   "total",
+   7
+  ]
+ ],
+ "warnings": [],
+ "truncated": false
+}

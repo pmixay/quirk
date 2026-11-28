@@ -48,7 +48,7 @@ def _base(value: str) -> str:
 
 
 class SelfIdentity:
-    def __init__(self, db: Database, pin_id: int, processes: dict | None, probe: dict | None) -> None:
+    def __init__(self, db: Database, pin_id: int, processes: dict | None, probe: dict | None, system: dict | None = None) -> None:
         self._db = db
         self._pins: dict[str, bool] = {}
         self.paths: set[str] = set()
@@ -61,6 +61,10 @@ class SelfIdentity:
                 path = _norm(p["path"])
                 self.paths.add(path)
                 self.names.add(_base(path))
+        agent_path = (system or {}).get("agent_path")
+        if isinstance(agent_path, str) and agent_path:
+            self.paths.add(_norm(agent_path))
+            self.names.add(_base(_norm(agent_path)))
         for p in (probe or {}).get("processes") or []:
             name = _norm((p or {}).get("module_name") or "") if isinstance(p, dict) else ""
             if name.startswith("qp") and name.endswith(".dll"):

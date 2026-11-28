@@ -31,6 +31,7 @@ ANALYSIS_VERSION = 1
 STAGE_TITLES = {
     "system_info": "System",
     "processes": "Processes",
+    "jvm_probe": "Game internals",
     "memory_scan": "Memory",
     "mod_scan": "Mods",
     "prefetch": "Prefetch",
@@ -55,6 +56,7 @@ def _analyzers() -> dict[str, Analyzer]:
         eventlogs,
         files,
         filecheck,
+        jvm,
         memory,
         prefetch,
         processes,
@@ -70,6 +72,7 @@ def _analyzers() -> dict[str, Analyzer]:
     return {
         "system_info": system.analyze,
         "processes": processes.analyze,
+        "jvm_probe": jvm.analyze,
         "memory_scan": memory.analyze,
         "prefetch": prefetch.analyze,
         "usn_journal": usn.analyze,

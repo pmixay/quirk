@@ -1,0 +1,291 @@
+"""Game internals: what the JVM probe saw inside each Minecraft process.
+
+The probe asks the JVM itself (JNI/JVMTI) what is loaded, so these checks are
+about evidence, not only databases:
+
+* **cheat code loaded** - a loaded package that is a known cheat client's
+  (same package list as the jar checks), wherever it came from;
+* **signatures** - the memory signatures, matched in the constant pools of
+  loaded classes; a hit names the class, its loader and its jar (this replaces
+  the raw memory search for processes the probe could inspect);
+* **classes defined from memory** - non-JDK classes with no jar behind them,
+  defined by a non-standard class loader (how injected clients load);
+* **classes added to the boot class path** - non-JDK classes in the bootstrap
+  loader (``-Xbootclasspath/a`` or an agent's ``appendToBootstrapClassLoaderSearch``);
+* **cheat modules** - several classes named like cheat modules (KillAura,
+  TriggerBot...) in one package;
+* **Java agents** - an agent attached while the game was running (not on its
+  command line) and the class transformers it registered;
+* **files outside the game folders** - classes loaded from a jar in
+  Downloads, Desktop or a temp folder;
+* every thread's stack, to show which of the above code is running.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from urllib.parse import unquote
+
+from .. import jvm_signatures as js
+from .. import signatures as sig
+from ..modcheck import rules as modrules
+from ..modcheck.names import CHEAT_CLIENT
+from ..plan import java_processes, memory_signature_table
+from ..report import StageReport
+from .common import in_user_dir
+from .context import AnalysisContext
+from .names import match_exec_name
+
+_GAME_DIR_HINTS = ("\\.minecraft\\", "\\mods\\", "\\versions\\", "\\libraries\\", "\\instances\\", "\\profiles\\", ".lunarclient",
+                   "\\badlion", "\\labymod", "\\.feather", "\\.tlauncher", "\\modrinthapp\\", "\\curseforge\\")
+
+
+def source_path(location: str) -> str:
+    """``file:/C:/Users/x/a.jar`` -> ``C:\\Users\\x\\a.jar`` (other URLs unchanged)."""
+    loc = location
+    if loc.startswith("jar:"):
+        loc = loc[4:].split("!/", 1)[0]
+    if loc.startswith("file:"):
+        loc = unquote(loc[5:]).lstrip("/")
+        if re.match(r"^[A-Za-z]:/", loc):
+            return loc.replace("/", "\\")
+        return "/" + loc
+    return location
+
+
+def _cheat_packages() -> list[tuple[str, str, bool]]:
+    """``(dotted prefix, display, anchored)`` of cheat code packages."""
+    out = [(p.prefix.rstrip("/").replace("/", "."), p.display, p.anchored) for p in modrules.PACKAGE_SIGNATURES if p.category == CHEAT_CLIENT]
+    for s in sig.MEMORY_SIGNATURES:
+        if s.severity == "detect" and re.fullmatch(r"[a-z0-9_]+([/.][a-z0-9_]+)+", s.pattern):
+            out.append((s.pattern.replace("/", "."), s.client, False))
+    return out
+
+
+def _in_package(name: str, prefix: str, anchored: bool) -> bool:
+    if name == prefix or name.startswith(prefix + "."):
+        return True
+    return not anchored and ("." + prefix + ".") in ("." + name + ".")
+
+
+def _generated(name: str) -> bool:
+    return any(m in name for m in js.GENERATED_CLASS_MARKERS)
+
+
+def _trusted_client(name: str) -> bool:
+    return any(name.startswith(n) for n in js.TRUSTED_CLIENT_NAMESPACES)
+
+
+def _module_key(simple: str) -> str | None:
+    low = simple.split("$")[-1].lower()
+    for suffix in sorted(modrules.MODULE_SUFFIXES, key=len, reverse=True):
+        if suffix and low.endswith(suffix) and low[: -len(suffix)] in modrules.MODULE_NAMES:
+            return low[: -len(suffix)]
+    return low if low in modrules.MODULE_NAMES else None
+
+
+def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
+    rep = StageReport("jvm_probe", "Game internals")
+    procs = [p for p in raw.get("processes") or [] if isinstance(p, dict)]
+    if not raw.get("available", True) and procs:
+        rep.add("info", "The game was not inspected from inside", "This scanner build does not include the JVM probe.", "probe")
+        return rep
+    cmdlines = {p.get("pid"): p.get("cmdline") or "" for p in java_processes(ctx.stage_raw("processes"))}
+    sig_table = {wid: idx for wid, idx, _ in memory_signature_table()}
+    cheat_pkgs = _cheat_packages()
+    inspected = 0
+    for p in procs:
+        pid = p.get("pid")
+        label = f"java (PID {pid})"
+        r = p.get("report")
+        if not p.get("injected") or not r:
+            err = p.get("error") or "unknown error"
+            sev = "warning" if "did not finish in time" in err else "info"
+            title = "Game inspection did not finish" if sev == "warning" else "Game could not be inspected from inside"
+            rep.add(sev, title, f"{label}: {err}", "probe")
+            continue
+        if not r.get("ok"):
+            rep.add("info", "Game could not be inspected from inside", f"{label}: {r.get('error') or 'probe error'}", "probe")
+            continue
+        inspected += 1
+        _process(rep, label, r, cmdlines.get(pid, ""), sig_table, cheat_pkgs)
+    rep.stat("Processes inspected", inspected)
+    return rep
+
+
+def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dict, cheat_pkgs: list) -> None:
+    loaders = {l["id"]: l for l in r.get("loaders") or [] if isinstance(l, dict)}
+    sources = r.get("sources") or []
+    packages = [p for p in r.get("packages") or [] if isinstance(p, dict)]
+    props = dict(tuple(x) for x in r.get("properties") or [] if isinstance(x, list | tuple) and len(x) == 2)
+
+    def loader_name(lid) -> str:
+        if not lid:
+            return "bootstrap"
+        l = loaders.get(lid) or {}
+        return l.get("class_name") or f"loader {lid}"
+
+    def where(pkg: dict) -> str:
+        src = pkg.get("source")
+        loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else "no jar (defined from memory)"
+        return f"{loc}, loaded by {loader_name(pkg.get('loader'))}"
+
+    # threads: which classes are executing
+    running: dict[str, list[str]] = defaultdict(list)
+    for t in r.get("threads") or []:
+        if t.get("name") == js.PROBE_THREAD:
+            continue
+        for f in t.get("frames") or []:
+            cls = f.rsplit(".", 1)[0]
+            if t.get("name") not in running[cls]:
+                running[cls].append(t.get("name") or "?")
+
+    def running_note(pkg_name: str) -> str:
+        names = sorted({n for cls, ts in running.items() if cls.startswith(pkg_name + ".") for n in ts})
+        return f" Running in thread(s): {', '.join(names[:5])}." if names else ""
+
+    rep.stat("Java", props.get("java.version") or props.get("java.vm.version") or "?")
+    rep.stat("Loaded classes", r.get("classes_total") or 0)
+    if r.get("truncated"):
+        rep.add("info", "Game inspection hit a limit", "; ".join(r.get("warnings") or []) or "a cap was reached", "probe")
+
+    # -- known cheat code loaded ---------------------------------------------
+    flagged_pkgs: set[str] = set()
+    for pkg in packages:
+        name = pkg.get("name") or ""
+        for prefix, display, anchored in cheat_pkgs:
+            if _in_package(name, prefix, anchored):
+                n = len(pkg.get("classes") or [])
+                rep.add("detect", f"Cheat client code loaded in the game: {display}",
+                        f"{label}: package {name} ({n} classes, e.g. {', '.join((pkg.get('classes') or [])[:3])}), {where(pkg)}.{running_note(name)}",
+                        "cheat_code")
+                flagged_pkgs.add(name)
+                break
+
+    # -- signatures in constant pools ------------------------------------------
+    seen: set[tuple[int, str]] = set()
+    for h in r.get("hits") or []:
+        idx = sig_table.get(h.get("signature"))
+        if idx is None:
+            continue
+        s = sig.MEMORY_SIGNATURES[idx]
+        cls = h.get("class") or ""
+        pkg = cls.rsplit(".", 1)[0]
+        if (idx, pkg) in seen or pkg in flagged_pkgs:
+            continue
+        seen.add((idx, pkg))
+        internal_ref = "/" in s.pattern  # a real class reference, not a string literal
+        dotted = s.pattern.replace("/", ".")
+        if cls.startswith(dotted) or internal_ref:
+            level = "detect"
+        else:
+            level = s.code_severity or s.severity
+        if level == "info":
+            continue
+        src = h.get("source")
+        loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else "no jar (defined from memory)"
+        rep.add(level, f"{s.client} signature in a loaded class",
+                f"{label}: {cls} contains '{s.pattern}' ({h.get('context', '')[:120]}), from {loc}, loaded by {loader_name(h.get('loader'))}.",
+                "signature")
+
+    # -- classes defined from memory / added to the boot class path -------------
+    memory_rows, boot_rows = [], []
+    for pkg in packages:
+        name, lid = pkg.get("name") or "", pkg.get("loader") or 0
+        classes = [c for c in pkg.get("classes") or [] if not _generated(f"{name}.{c}")]
+        if not classes or pkg.get("source") is not None or _generated(name + "."):
+            continue
+        jdk = any((name + ".").startswith(p) for p in js.JDK_PREFIXES)
+        if lid == 0:
+            if not jdk:
+                boot_rows.append([name, len(classes), ", ".join(classes[:6])])
+            continue
+        lname = loader_name(lid)
+        if jdk or lname in ("jdk.internal.reflect.DelegatingClassLoader", "sun.reflect.DelegatingClassLoader"):
+            continue
+        memory_rows.append([name, len(classes), lname, ", ".join(classes[:6]), "yes" if running_note(name) else ""])
+    suspicious_mem = [row for row in memory_rows if not _trusted_client(row[0] + ".") and row[0] not in flagged_pkgs]
+    if suspicious_mem:
+        total = sum(row[1] for row in suspicious_mem)
+        top = ", ".join(f"{row[0]} ({row[1]})" for row in suspicious_mem[:4])
+        rep.add("warning", "Classes defined from memory, with no jar behind them",
+                f"{label}: {total} classes in {len(suspicious_mem)} package(s): {top}. Injected clients load this way.", "memory_classes")
+    if boot_rows:
+        rep.add("warning", "Classes added to the boot class path",
+                f"{label}: {', '.join(row[0] for row in boot_rows[:5])}. Done with -Xbootclasspath/a or by a Java agent.", "boot_classes")
+
+    # -- cheat module class names ------------------------------------------------
+    by_root: dict[str, set[str]] = defaultdict(set)
+    all_modules: set[str] = set()
+    for pkg in packages:
+        if (pkg.get("name") or "") in flagged_pkgs:
+            continue  # already reported as cheat code
+        root = ".".join((pkg.get("name") or "").split(".")[:3])
+        for c in pkg.get("classes") or []:
+            key = _module_key(c)
+            if key:
+                by_root[root].add(key)
+                all_modules.add(key)
+    strong = {root: mods for root, mods in by_root.items()
+              if len(mods) >= modrules.MODULE_MIN_DISTINCT and not any(f.startswith(root) for f in flagged_pkgs)}
+    for root, mods in strong.items():
+        rep.add("detect", "Cheat modules loaded in the game",
+                f"{label}: package {root} has classes named {', '.join(sorted(mods))}.{running_note(root)}", "modules")
+    if not strong and len(all_modules) >= modrules.MODULE_MIN_DISTINCT:
+        rep.add("warning", "Classes named like cheat modules", f"{label}: {', '.join(sorted(all_modules))} (spread over several packages).", "modules")
+
+    # -- Java agents ---------------------------------------------------------------
+    agents = r.get("agents") or {}
+    tr_rows = []
+    if agents.get("instrumentation_loaded"):
+        on_cmdline = bool(re.search(r"-javaagent|-agentpath|-agentlib", cmdline, re.IGNORECASE))
+        allowed = on_cmdline and any(a in cmdline.lower() for a in sig.JAVA_AGENT_ALLOW)
+        for t in agents.get("transformers") or []:
+            src = t.get("source")
+            loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else ""
+            cheat_named = any(h.severity == "detect" for h in match_exec_name(loc.rsplit("\\", 1)[-1])) if loc else False
+            if not loc or cheat_named:
+                rep.add("detect", "Class transformer from an unknown Java agent",
+                        f"{label}: {t.get('class')} from {loc or 'no jar (defined from memory)'} rewrites game classes as they load.", "agent")
+            tr_rows.append([t.get("class"), loc or "no jar", loader_name(t.get("loader")), "yes" if t.get("can_retransform") else ""])
+        if not on_cmdline:
+            rep.add("warning", "Java agent attached while the game was running",
+                    f"{label}: the Java instrumentation API is active but the launch command has no -javaagent. "
+                    f"{len(tr_rows)} class transformer(s).", "agent")
+        elif not allowed:
+            rep.add("info", "Java agent on the launch command", f"{label}: {len(tr_rows)} class transformer(s).", "agent")
+    rep.table(f"Class transformers, {label}", ["Transformer", "Jar", "Loader", "Retransform"], tr_rows, open=bool(tr_rows))
+
+    # -- jars outside the game folders --------------------------------------------
+    outside = []
+    for i, loc in enumerate(sources):
+        path = source_path(loc)
+        low = path.lower()
+        if path[1:3] == ":\\" and in_user_dir(path) and not any(h in low for h in _GAME_DIR_HINTS):
+            outside.append(path)
+    for path in outside[:5]:
+        cheat = any(h.severity == "detect" for h in match_exec_name(path.rsplit("\\", 1)[-1]))
+        rep.add("detect" if cheat else "warning", "Game classes loaded from a file outside the game folders", f"{label}: {path}", "outside")
+
+    # -- boot class path changes ----------------------------------------------------
+    append = props.get("jdk.boot.class.path.append") or ""
+    if append.strip():
+        rep.add("warning", "Boot class path extended", f"{label}: jdk.boot.class.path.append = {append[:300]}", "boot_classes")
+
+    # -- tables ------------------------------------------------------------------------
+    counts: dict[int | None, int] = defaultdict(int)
+    for pkg in packages:
+        counts[pkg.get("source")] += len(pkg.get("classes") or [])
+    rep.table(f"Jars with loaded classes, {label}", ["Location", "Classes"],
+              sorted(([source_path(s), counts.get(i, 0)] for i, s in enumerate(sources)), key=lambda x: -x[1]), cap=400)
+    rep.table(f"Classes defined from memory, {label}", ["Package", "Classes", "Loader", "Examples", "Running"], memory_rows,
+              open=bool(suspicious_mem))
+    rep.table(f"Classes added to the boot class path, {label}", ["Package", "Classes", "Examples"], boot_rows, open=bool(boot_rows))
+    rep.table(f"Class loaders, {label}", ["Loader", "Name", "Classes", "Known"],
+              [[l.get("class_name") or "bootstrap", l.get("name") or "", l.get("classes") or 0,
+                "yes" if not l.get("class_name") or l.get("class_name") in js.KNOWN_LOADERS else ""] for l in loaders.values()])
+    rep.table(f"Threads, {label}", ["Thread", "Daemon", "Top frames"],
+              [[t.get("name"), "yes" if t.get("daemon") else "", " > ".join((t.get("frames") or [])[:4])]
+               for t in r.get("threads") or [] if t.get("name") != js.PROBE_THREAD], cap=300)
+    rep.table(f"JVM, {label}", ["Property", "Value"], [[k, v[:300]] for k, v in props.items()])

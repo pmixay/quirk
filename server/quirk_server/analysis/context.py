@@ -43,7 +43,8 @@ class AnalysisContext:
         if self._self is None:
             from .selfid import SelfIdentity
 
-            self._self = SelfIdentity(self.db, self.pin_id, self._unfiltered("processes"), self._unfiltered("jvm_probe"))
+            self._self = SelfIdentity(self.db, self.pin_id, self._unfiltered("processes"), self._unfiltered("jvm_probe"),
+                                      self._unfiltered("system_info"))
         return self._self
 
     def without_self(self, raw: dict[str, Any] | None) -> dict[str, Any] | None:

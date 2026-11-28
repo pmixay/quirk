@@ -165,7 +165,25 @@ def benign_result(task: dict) -> dict:
         base["entries"] = [{"path": p, "exists": False, "is_dir": False, "size": 0, "attributes": 0} for p in task["spec"]["paths"]]
     elif kind == "mod_scan":
         base.update({"scanned_dirs": [], "jars": [], "archives": [], "archives_total": 0, "truncated": False, "errors": []})
+    elif kind == "jvm_probe":
+        base.update({"available": True, "processes": [
+            {"pid": pid, "injected": True, "module_name": "qp0123456789ab.dll", "elapsed_ms": 40, "report": benign_probe_report()}
+            for pid in task["spec"]["pids"]]})
     return base
+
+
+def benign_probe_report() -> dict:
+    return {
+        "ok": True, "probe_version": 1, "jvmti_version": 0x30150000, "classes_total": 3,
+        "properties": [["java.version", "21.0.5"], ["sun.java.command", "net.fabricmc.loader.impl.launch.knot.KnotClient"]],
+        "loaders": [{"id": 0, "class_name": "", "classes": 1},
+                    {"id": 1, "class_name": "net.fabricmc.loader.impl.launch.knot.KnotClassLoader", "classes": 2, "source": 0}],
+        "sources": ["file:/C:/Users/steve/AppData/Roaming/.minecraft/mods/sodium.jar"],
+        "packages": [{"name": "java.lang", "loader": 0, "source": None, "classes": ["Object"]},
+                     {"name": "net.caffeinemc.mods.sodium.client", "loader": 1, "source": 0, "classes": ["SodiumClientMod", "SodiumClientMod$1"], "hidden": 3}],
+        "hits": [], "agents": {"instrumentation_loaded": False},
+        "threads": [{"name": "Render thread", "frames": ["net.minecraft.client.Minecraft.run"]}, {"name": "quirk-probe", "frames": []}],
+    }
 
 
 def wait_analysis(core, pin: str, timeout: float = 10) -> None:
@@ -209,7 +227,7 @@ def test_full_clean_scan(env):
     assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "in_progress"
     final, kinds = run_scan(agent)
     assert final["type"] == "done"
-    assert kinds[:3] == ["system_info", "processes", "memory_scan"]
+    assert kinds[:4] == ["system_info", "processes", "jvm_probe", "memory_scan"]
     assert "usn_journal" in kinds and "stat_paths" in kinds
     wait_analysis(core, pin)
     d = client.get(f"/api/panel/pins/{pin}").json()

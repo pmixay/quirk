@@ -137,6 +137,44 @@ def memory_signature_table() -> list[tuple[int, int, bytes]]:
     return out
 
 
+def game_pids(ctx: AnalysisContext) -> list[int]:
+    """Java processes that run (or may run) Minecraft."""
+    return [p["pid"] for p in java_processes(ctx.stage_raw("processes"))
+            if not p.get("cmdline") or looks_like_minecraft(p.get("cmdline"))]
+
+
+def _jvm_probe(ctx: AnalysisContext) -> dict | None:
+    import base64
+
+    from .jvm_signatures import JDK_PREFIXES
+
+    pids = game_pids(ctx)
+    if not pids:
+        return None
+    return {
+        "kind": "jvm_probe",
+        "pids": pids[:8],
+        "request": {
+            "signatures": [{"id": wid, "pattern": base64.b64encode(p).decode()} for wid, _, p in memory_signature_table()],
+            "jdk_prefixes": list(JDK_PREFIXES),
+            "scan_constant_pools": True,
+            "inspect_agents": True,
+            "max_hits_per_signature": 20,
+            "max_classes": 250_000,
+            "stack_depth": 24,
+            "max_threads": 400,
+            "time_budget_ms": 20_000,
+        },
+        "timeout_ms": 90_000,
+    }
+
+
+def probed_pids(ctx: AnalysisContext) -> list[int]:
+    """Processes the JVM probe inspected successfully."""
+    return [p["pid"] for p in (ctx.stage_raw("jvm_probe") or {}).get("processes") or []
+            if isinstance(p, dict) and (p.get("report") or {}).get("ok")]
+
+
 def _memory(ctx: AnalysisContext) -> dict | None:
     pids = [p["pid"] for p in java_processes(ctx.stage_raw("processes"))]
     if not pids:
@@ -159,6 +197,8 @@ def _memory(ctx: AnalysisContext) -> dict | None:
         "context_bytes": 48,
         "chunk_bytes": 4 * 1024 * 1024,
         "threads": 8,
+        # the probe already searched these processes' classes for the signatures
+        "skip_signature_pids": probed_pids(ctx),
     }
 
 
@@ -357,6 +397,8 @@ def skipped_report(kind: str, error: str | None = None):
     rep = StageReport(kind, STAGE_TITLES.get(kind, kind))
     if error:
         rep.error = f"This check could not be prepared on the server: {error}"
+    elif kind == "jvm_probe":
+        rep.add("info", "Game not inspected from inside", "No Minecraft process was running.", "no_game")
     elif kind == "memory_scan":
         rep.add("warning", "Minecraft was not running during the check",
                 "No java/javaw process was found, so game memory could not be inspected. "
@@ -369,6 +411,7 @@ def skipped_report(kind: str, error: str | None = None):
 PLAN: tuple[Step, ...] = (
     Step("system_info", "Collecting system information", _system),
     Step("processes", "Listing processes", _processes),
+    Step("jvm_probe", "Inspecting the game from inside", _jvm_probe),
     Step("memory_scan", "Scanning Minecraft memory", _memory),
     Step("mod_scan", "Checking mods", _mods),
     Step("prefetch", "Reading prefetch", _prefetch),

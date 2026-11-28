@@ -55,6 +55,24 @@ Agents not running as administrator are refused at the handshake.
 | Debugger / memory editor running | warning |
 | Program with an unusual extension; standalone `java -jar` (cheat-named → detect) | warning / info |
 
+## Game internals (JVM probe)
+
+The agent loads a probe into each 64-bit Minecraft java process and asks the JVM what is loaded
+([jvm-probe.md](jvm-probe.md)). For processes it inspected, the memory scan below skips the signature search.
+
+| Check | Level |
+|---|---|
+| Cheat client code loaded (a known cheat package, wherever it came from, including Freecam and Baritone) | detect |
+| Memory signature in the constant pool of a loaded class (class references and the cheat's own classes: detect; string literals: the signature's level) | detect / warning |
+| Several classes named like cheat modules (KillAura, TriggerBot, AutoClicker...) in one package | detect |
+| Class transformer of a Java agent with no jar behind it or a cheat-named jar | detect |
+| Classes defined from memory (no jar) by a non-standard class loader | warning |
+| Java agent attached while the game was running (no `-javaagent` on its command line) | warning |
+| Non-JDK classes in the bootstrap loader; `jdk.boot.class.path.append` set | warning |
+| Game classes loaded from a jar in Downloads, Desktop, Documents or a temp folder (cheat-named: detect) | warning |
+| The probe did not finish in time | warning |
+| Could not inspect (32-bit Java, no JVM, probe missing); Java agent on the launch command | info |
+
 ## Memory (java / javaw)
 
 Signatures are sent per scan; hits come with a printable context. A hit inside a Java package/class path
