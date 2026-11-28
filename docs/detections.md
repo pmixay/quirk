@@ -1,0 +1,172 @@
+# Detection catalogue
+
+Every finding has a **name** (shown on top) and a **justification** (path, hash, matched value… shown
+underneath). Levels:
+
+| Level | Meaning | Score |
+|---|---|---|
+| `info` | Facts and logs (something disabled, context that can only support a verdict). | 2, at most 8 per family |
+| `warning` | Bigger violation / malfunction; shown as info with a "!" badge ("suspicious"). | 12 per finding, a family is capped at 36 |
+| `detect` | Severe, highly suspicious or confirmed signal — checks with practically no false positives. | 100 each |
+
+Verdict: score ≥ 100 → **Cheater** (one detect is enough, no cross-family confirmation needed);
+score ≥ 12 → **Suspicious**; otherwise **Clean**. Weak signals together are capped at 99, so volume
+alone never makes a player a cheater. Moderators can override the verdict (stored with their name and
+note; the automatic verdict stays visible).
+
+"T0" below is when the PIN was created, i.e. when the player was called for the check. Sources: the old
+checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
+
+## Agent integrity (server-side tamper checks)
+
+| Check | Level |
+|---|---|
+| Agent executable hash differs from the copy served for this PIN | detect |
+| Binary range challenge failed / skipped | detect |
+| Debugger attached to the agent | detect |
+| Download token of another PIN | detect |
+| Replayed / out-of-order message, unauthenticated message, result for a task not issued / of the wrong type | detect |
+| Hostname or agent PID changes during the scan; agent missing from its own process list | detect |
+| Not elevated, clock skew > 5 min, IP change, implausible task durations or memory throughput, too few processes, memory scan skipped requested PIDs, scan aborted on the PC, second activation attempt | warning |
+
+## System
+
+| Check | Level |
+|---|---|
+| PC restarted after T0 | warning |
+| Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable | info |
+
+## Processes
+
+| Check | Level |
+|---|---|
+| Cheat client name in the Minecraft `--version` / `--gameDir` | detect |
+| Running program disguised as a data file (`.png`, `.mp3`, `.txt`, …) | detect |
+| Windows system binary name running outside `C:\Windows` | detect |
+| Invisible / bidirectional characters in a process file name | detect |
+| Process name matches a distinctive cheat/loader/cleaner name | detect |
+| Command line targets the running javaw PID (non-screenshare tool) | detect |
+| `-javaagent` / `-agentpath` not from a known launcher (cheat-named agent → detect) | warning |
+| Debugger / memory editor running | warning |
+| Program with an unusual extension; standalone `java -jar` (cheat-named → detect) | warning / info |
+
+## Memory (java / javaw)
+
+Signatures are sent per scan; hits come with a printable context. A hit inside a Java package/class path
+(`net/wurstclient/…`) is raised to its "code" level.
+
+| Check | Level |
+|---|---|
+| Cheat package/class/domain identifiers and published obfuscated strings (LiquidBounce, Meteor, Wurst, Vape, Doomsday, Troxill, inject hitboxes, …) | detect |
+| Client names in plain text (chat/MOTD possible) | warning (detect in code context) |
+| Generic feature words (killaura, clickgui, …) | table only (context) |
+| Manually mapped PE image in private executable memory | detect |
+| Image mapped but hidden from the module list (user folder → detect) | warning |
+| Injected code referencing JNI/JVM attach or remote-process APIs | detect / warning |
+| Known cheat DLL loaded / unloaded; DLL named like `C_1251.NLS`; no-version-info DLL from a user folder with a known cheat size | detect |
+| No-version-info DLL from a user folder | warning |
+| Cheat client name in the game window title | detect |
+| Minecraft not running during the check; memory unreadable | warning |
+
+## Mods
+
+See `server/quirk_server/modcheck/` and [modcheck-fp-analysis.md](modcheck-fp-analysis.md).
+Order: Fluddy hash DB (`hack` → detect, `normal` → clean, stop) → cached result → cheat package paths
+inside the jar → cheat names in metadata / file name → rename and spoof heuristics → Modrinth lookup →
+unknown.
+
+## Prefetch
+
+| Check | Level |
+|---|---|
+| `.pf` whose header executable differs from its file name (Windows never renames them) | detect |
+| Program disguised as a data file was run | detect |
+| Cheat/loader/cleaner executable run within 14 days (after T0 also detect) | detect |
+| Java loaded a cheat-named jar/DLL | detect |
+| Prefetch folder recreated after T0 | detect |
+| Same cheat executable run more than 14 days ago; Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot | warning |
+
+## USN journal
+
+| Check | Level |
+|---|---|
+| Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted | detect |
+| Executables/archives/mods deleted after T0; ≥ 3 `.pf` deleted after T0; journal recreated after T0 | detect |
+| Journal unavailable, recreated within a day before T0, ≥ 15 `.pf` deleted in 24 h, mods deleted while Minecraft ran | warning |
+
+## BAM, UserAssist, MuiCache, Compatibility Assistant, PCA (Windows 11)
+
+Shared rules for every execution trace:
+
+| Check | Level |
+|---|---|
+| Distinctive cheat/loader/cleaner name run (within 14 days or time unknown) | detect |
+| Program disguised as a data file; system binary name outside Windows; invisible characters | detect |
+| Same names run more than 14 days ago; unusual extension | warning |
+| Generic cheat word as the whole name (`impact.exe`) | info |
+| BAM unreadable or empty | warning |
+
+## Recycle Bin
+
+| Check | Level |
+|---|---|
+| Cheat-named file; executables/archives deleted after T0 | detect |
+| Recycle Bin changed after T0 | warning |
+| Mod jar deleted | info |
+
+## Services and event logs
+
+| Check | Level |
+|---|---|
+| EventLog/PcaSvc/DPS/bam restarted or stopped after T0; event log cleared after T0; event log service stopped without reboot after T0; Defender detected a cheat-named file | detect |
+| EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; log cleared within 14 days; system time changed after T0 | warning |
+| SysMain/DiagTrack disabled, older log clears, other Defender detections | info |
+
+## Registry traces
+
+| Check | Level |
+|---|---|
+| Cheat-named file in file-dialog history, recent documents, Run dialog, WinRAR history; Defender exclusion for a cheat file | detect |
+| DLL picked in a file dialog after T0; Defender exclusion covering game/download folders; prefetch disabled | warning |
+| DLL picked in a file dialog earlier; other Defender exclusions | info |
+
+## Game and system files
+
+| Check | Level |
+|---|---|
+| Hosts file redirects the checker, Mojang auth or Modrinth domains | detect |
+| Cheat client code in `latest.log` / crash reports | detect |
+| Launcher profile or installed version with a cheat client version id | detect |
+| Game connected through a local proxy (`Connecting to 127.0.0.1`); launcher/version profile adds a Java agent; version with an unknown main class | warning |
+| Accounts seen in logs, custom hosts entries, modded main classes | info |
+| Impact client libraries in the game folder | detect |
+| Baritone / X-Ray libraries or Baritone folder | warning |
+
+## DLL files (user locations)
+
+| Check | Level |
+|---|---|
+| Known cheat DLL name or cheat-named DLL; cheat client strings; native DLL referencing Minecraft classes | detect |
+| DLL with the exact size of a published cheat DLL; JVM-attach + cheat words | warning |
+| JVM-attach DLL, generic words, modified after T0 | info |
+
+## File types
+
+| Check | Level |
+|---|---|
+| Windows executable disguised as image/audio/jar/… | detect |
+| Java class or archive disguised as another type; exact "mp3 hitboxes" size | warning |
+
+## Traced files
+
+| Check | Level |
+|---|---|
+| Cheat-named program that was run and is now deleted; cheat-named file loaded by Java and now deleted | detect |
+| Other file loaded by Java that no longer exists | warning |
+| Executed files that no longer exist | info |
+
+## Not implemented (yet)
+
+Network connections of javaw (local proxy chains), crash dumps of failed injections, exact-size file
+sweep with hash confirmation, ShellBags, browser downloads (privacy decision), USB history — see the
+proposals for details.

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quirk — screenshare check</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="center-wrap">
+  <div class="card public-card">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span>quirk</span>
+    </div>
+    <p>Enter the PIN your moderator gave you to download the scanner.</p>
+    <form id="pinForm" autocomplete="off">
+      <input id="pin" class="pin-input" maxlength="6" placeholder="······" spellcheck="false" autocapitalize="characters" inputmode="text" aria-label="PIN">
+      <button id="verifyBtn" class="w-full btn btn-primary btn-lg" type="submit">Continue</button>
+    </form>
+    <div id="download" class="hidden">
+      <a id="downloadBtn" class="w-full btn btn-primary btn-lg" href="#">Download</a>
+      <ol class="steps">
+        <li>Run the downloaded file and allow administrator access.</li>
+        <li>Keep the window open until it says the scan is finished.</li>
+        <li>Your results go straight to the moderator.</li>
+      </ol>
+    </div>
+    <div id="msg" class="msg" role="status"></div>
+    <div class="footer-note">The PIN is valid for one scan only.</div>
+  </div>
+</main>
+<script src="/static/public.js"></script>
+</body>
+</html>

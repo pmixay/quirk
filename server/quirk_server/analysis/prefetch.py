@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import re
+
+from ..report import StageReport
+from .common import DAY, Anchors, Volumes, ago, fmt_ts, in_user_dir
+from .context import AnalysisContext
+from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
+
+_JAVA_PF = re.compile(r"^javaw?\.exe-", re.IGNORECASE)
+_KNOWN_JAR_DIRS = ("\\.minecraft\\", "\\versions\\", "\\libraries\\", "\\mods\\", "\\tlauncher", "\\.tlauncher\\",
+                   "\\prismlauncher\\", "\\multimc\\", "\\curseforge\\", "\\modrinth", "\\.lunarclient\\",
+                   "\\atlauncher\\", "\\polymc\\", "\\gdlauncher", "\\feather", "\\badlion", "\\labymod",
+                   "\\sklauncher", "\\.technic\\", "\\hmcl", "\\program files")
+_TEMP_NATIVES = ("lwjgl", "jna", "jnidispatch", "glfw", "openal", "jemalloc", "sqlite", "netty", "jinput", "zstd", "lz4")
+
+
+def pf_exe_part(file_name: str) -> str:
+    """``NURSULTAN.EXE-C453E2C6.pf`` -> ``NURSULTAN.EXE``."""
+    return re.sub(r"-[0-9A-Fa-f]{8}\.pf$", "", file_name)
+
+
+def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
+    rep = StageReport("prefetch", "Prefetch")
+    a = Anchors(ctx)
+    vols = Volumes(ctx)
+    files = [f for f in raw.get("files") or [] if isinstance(f, dict)]
+    rep.stat("Prefetch files", len(files))
+    if raw.get("error"):
+        rep.error = raw["error"]
+
+    # -- folder-level tampering signals ---------------------------------------
+    if raw.get("enable_prefetcher") == 0:
+        rep.add("warning", "Prefetch is disabled (EnablePrefetcher = 0)",
+                "Windows does not record program launches; often done to hide traces.", "tamper")
+    if not raw.get("directory_exists", True):
+        rep.add("warning", "Prefetch folder is missing", "", "tamper")
+    created = [f.get("created_unix") for f in files if f.get("created_unix")]
+    old_install = a.install and a.install < a.t0 - 14 * DAY
+    if files and len(files) < 30 and old_install:
+        rep.add("warning", "Prefetch folder looks cleared",
+                f"Only {len(files)} prefetch files on a Windows installed {ago(a.install, a.t0)}.", "tamper")
+    if created and a.boot and min(created) > a.boot and len(files) >= 5 and old_install:
+        rep.add("warning", "Every prefetch file was created after the last boot",
+                f"Oldest prefetch file created {fmt_ts(min(created))} UTC, boot at {fmt_ts(a.boot)} UTC.", "tamper")
+    if created and max(created) and min(created) > a.t0 - 600 and len(files) >= 5:
+        rep.add("detect", "Prefetch folder was recreated during the check",
+                "All prefetch files were created after the PIN was issued.", "tamper")
+
+    flagged: list[list] = []
+    java_refs: list[list] = []
+    for f in files:
+        fname = f.get("file_name") or ""
+        exe_part = pf_exe_part(fname)
+        header = (f.get("exe_name") or "").strip()
+        last = max(f.get("last_runs_unix") or [0]) or f.get("modified_unix")
+        reasons: list[tuple[str, str]] = []
+        if header and exe_part:
+            h, n = header.upper(), exe_part.upper()
+            if not (h == n or (len(h) >= 29 and n.startswith(h)) or (len(n) >= 29 and h.startswith(n))):
+                reasons.append(("detect", f"renamed prefetch file: header says {header!r} (Windows never renames these)"))
+        exe_name = header or exe_part
+        cls = extension_class(exe_name)
+        if cls == "data":
+            reasons.append(("detect", f"program disguised as a {extension(exe_name)} file was run"))
+        elif cls == "unusual":
+            reasons.append(("warning", f"program with an unusual extension was run ({extension(exe_name)})"))
+        if has_invisible_chars(fname):
+            reasons.append(("detect", "invisible characters in the program name"))
+        for hit in match_exec_name(exe_name):
+            if hit.severity == "detect":
+                recent = last and last >= a.t0 - 14 * DAY
+                during = last and last >= a.t0
+                sev = "detect" if during else ("detect" if recent else "warning")
+                when = f"last run {fmt_ts(last)} UTC" if last else "run time unknown"
+                reasons.append((sev, f"{hit.label} executable ({when})"))
+            else:
+                reasons.append(("info", f"generic name {hit.token!r}"))
+
+        if _JAVA_PF.match(fname):
+            for ref in f.get("references") or []:
+                path = vols.normalize(ref)
+                low = path.lower()
+                if not low.endswith((".jar", ".dll")):
+                    continue
+                note = ""
+                sev = None
+                hits = [h for h in match_exec_name(path) if h.severity == "detect"]
+                if hits:
+                    sev, note = "detect", f"{hits[0].label} file loaded by Java"
+                elif low.endswith(".dll") and in_user_dir(path) and not any(t in low for t in _TEMP_NATIVES):
+                    sev, note = "warning", "DLL from a user folder loaded by Java"
+                elif low.endswith(".jar") and not any(d in low for d in _KNOWN_JAR_DIRS):
+                    note = "jar outside launcher/mod folders"
+                if sev:
+                    rep.add(sev, f"Java loaded {basename(path)}", f"{note}: {path} (via {fname})", "java")
+                if note:
+                    java_refs.append([fname, path, note])
+
+        for sev, why in reasons:
+            if sev != "info":
+                rep.add(sev, f"Prefetch: {exe_name}", f"{why} — {fname}", "execution")
+        if reasons:
+            flagged.append([fname, header, fmt_ts(last), f.get("run_count"), "; ".join(r[1] for r in reasons)])
+
+    rep.table("Flagged prefetch entries", ["File", "Header name", "Last run (UTC)", "Runs", "Reasons"], flagged, open=True)
+    rep.table("Java references of interest", ["Prefetch file", "Referenced file", "Note"], java_refs)
+    recent = sorted(files, key=lambda f: max(f.get("last_runs_unix") or [0]), reverse=True)
+    rep.table(
+        "All prefetch entries (most recent first)",
+        ["File", "Header name", "Last run (UTC)", "Ago", "Runs", "Created (UTC)"],
+        [[f.get("file_name"), f.get("exe_name"), fmt_ts(max(f.get("last_runs_unix") or [0])),
+          ago(max(f.get("last_runs_unix") or [0]) or None, a.t0), f.get("run_count"), fmt_ts(f.get("created_unix"))]
+         for f in recent],
+        cap=400,
+    )
+    return rep
+
+
+def java_references(raw: dict | None, vols: Volumes) -> list[str]:
+    out = []
+    for f in (raw or {}).get("files") or []:
+        if _JAVA_PF.match(f.get("file_name") or ""):
+            for ref in f.get("references") or []:
+                path = vols.normalize(ref)
+                if path.lower().endswith((".jar", ".dll")) and re.match(r"^[a-zA-Z]:\\", path):
+                    out.append(path)
+    return out

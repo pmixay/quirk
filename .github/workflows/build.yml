@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent-windows:
+    name: Agent (quirk.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release agent
+        run: cargo build --release --locked -p quirk-agent
+
+      - name: Check the embed slot is patchable
+        shell: python
+        run: |
+          data = open("target/release/quirk.exe", "rb").read()
+          marker = b"\x00QUIRK-EMBED-SLOT-v1\x7f\x13\x37\xc4\x9e\x05\x6b\xd2\x81\x2a\xf0\x5a"
+          n = data.count(marker)
+          print(f"quirk.exe: {len(data)} bytes, embed marker found {n} time(s)")
+          assert n == 1, "the server can only patch a binary with exactly one embed marker"
+
+      # upload-artifact zips what it uploads: the downloaded archive contains
+      # nothing but quirk.exe.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quirk-agent-windows-x64
+          path: target/release/quirk.exe
+          if-no-files-found: error
+          compression-level: 9
+
+  tests:
+    name: Tests (Rust + server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Rust tests
+        run: cargo test --locked --workspace
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Server tests
+        working-directory: server
+        run: |
+          uv python install 3.14
+          uv sync --locked --python 3.14
+          uv run --python 3.14 pytest -q

@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from collections import defaultdict
+
+from ..report import StageReport
+from .common import DAY, Anchors, filetime_to_unix, fmt_ts, mods_dir
+from .context import AnalysisContext
+from .names import extension, match_exec_name
+from .prefetch import pf_exe_part
+
+_INTERESTING_EXT = (".jar", ".exe", ".dll", ".zip", ".rar", ".7z", ".bat", ".cmd", ".ps1", ".vbs")
+
+
+def _has(reasons: list[str], word: str) -> bool:
+    return any(word in r.lower() for r in reasons)
+
+
+def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
+    rep = StageReport("usn_journal", "File system journal")
+    a = Anchors(ctx)
+    cheat_rows: list[list] = []
+    deleted_rows: list[list] = []
+    rename_rows: list[list] = []
+    total = 0
+    for vol in raw.get("volumes") or []:
+        name = vol.get("volume") or "?"
+        recs = [r for r in vol.get("records") or [] if isinstance(r, dict)]
+        total += len(recs)
+        if vol.get("error"):
+            system_vol = name.upper().startswith("C")
+            sev = "detect" if system_vol and "not active" in vol["error"].lower() else "info"
+            rep.add(sev, f"USN journal on {name} unavailable", vol["error"], "tamper")
+            continue
+        created = filetime_to_unix(vol.get("journal_id"))
+        if created and a.boot and created > a.t0:
+            rep.add("detect", f"USN journal on {name} was recreated during the check",
+                    f"Journal ID corresponds to {fmt_ts(created)} UTC, after the PIN was issued.", "tamper")
+        elif created and a.t0 - DAY < created <= a.t0 and a.install and a.install < a.t0 - 7 * DAY:
+            rep.add("warning", f"USN journal on {name} was recreated shortly before the check",
+                    f"Journal ID corresponds to {fmt_ts(created)} UTC.", "tamper")
+        oldest = vol.get("oldest_record_unix")
+
+        # Pair renames by file reference.
+        olds: dict[int, dict] = {}
+        pf_deleted_recent = 0
+        pf_deleted_after_t0 = 0
+        for r in sorted(recs, key=lambda x: x.get("time_unix") or 0):
+            reasons = [str(x) for x in r.get("reasons") or []]
+            fname = r.get("name") or ""
+            ts = r.get("time_unix") or 0
+            path = f"{r.get('parent') or ''}\\{fname}" if r.get("parent") else fname
+            ext = extension(fname)
+            during = ts >= a.t0
+            if _has(reasons, "rename_old"):
+                olds[r.get("file_ref") or 0] = r
+            if _has(reasons, "rename_new"):
+                old = olds.pop(r.get("file_ref") or 0, None)
+                if old:
+                    old_name = old.get("name") or ""
+                    rename_rows.append([fmt_ts(ts), old_name, fname, r.get("parent") or ""])
+                    if old_name.lower().endswith(".pf") and fname.lower().endswith(".pf"):
+                        if pf_exe_part(old_name).upper() != pf_exe_part(fname).upper():
+                            rep.add("detect", "Prefetch file renamed (trace cleaning)",
+                                    f"{old_name} → {fname} at {fmt_ts(ts)} UTC", "tamper")
+                    old_hits = [h for h in match_exec_name(old_name) if h.severity == "detect"]
+                    if old_hits and not [h for h in match_exec_name(fname) if h.severity == "detect"]:
+                        rep.add("detect" if during else "detect", f"{old_hits[0].label} file renamed to hide it",
+                                f"{old_name} → {fname} at {fmt_ts(ts)} UTC ({r.get('parent') or name})", "trace")
+            hits = [h for h in match_exec_name(fname) if h.severity == "detect"]
+            deleted = _has(reasons, "delete")
+            if hits:
+                action = "deleted" if deleted else ("created" if _has(reasons, "create") else "modified")
+                sev = "detect" if (deleted and during) else "detect"
+                rep.add(sev, f"{hits[0].label} file {action}", f"{path} at {fmt_ts(ts)} UTC", "trace")
+                cheat_rows.append([fmt_ts(ts), path, action, hits[0].label])
+            if deleted:
+                if ext == ".pf":
+                    if ts >= a.t0 - DAY:
+                        pf_deleted_recent += 1
+                    if during:
+                        pf_deleted_after_t0 += 1
+                elif ext in _INTERESTING_EXT:
+                    note = ""
+                    if during:
+                        note = "deleted during the check"
+                    elif a.java_start and ts >= a.java_start and ext == ".jar" and mods_dir(path):
+                        note = "mod deleted while Minecraft was running"
+                    deleted_rows.append([fmt_ts(ts), path, note])
+        if pf_deleted_after_t0 >= 3:
+            rep.add("detect", "Prefetch files deleted during the check", f"{pf_deleted_after_t0} .pf files on {name}", "tamper")
+        elif pf_deleted_recent >= 15:
+            rep.add("warning", "Many prefetch files deleted in the last 24 hours", f"{pf_deleted_recent} .pf files on {name}", "tamper")
+        rep.stat(f"Journal {name}", f"{len(recs)} records" + (f", oldest {fmt_ts(oldest)}" if oldest else ""))
+
+    during_deletes = [r for r in deleted_rows if r[2] == "deleted during the check"]
+    if during_deletes:
+        rep.add("detect", "Executables/archives/mods deleted during the check",
+                f"{len(during_deletes)} file(s), e.g. {during_deletes[0][1]}", "tamper")
+    mod_deletes = [r for r in deleted_rows if r[2].startswith("mod deleted")]
+    if mod_deletes:
+        rep.add("warning", "Mods deleted while Minecraft was running",
+                f"{len(mod_deletes)} jar(s), e.g. {mod_deletes[0][1]}", "trace")
+    rep.stat("Records", total)
+    rep.table("Cheat-named files in the journal", ["Time (UTC)", "Path", "Action", "Match"], cheat_rows, open=True)
+    rep.table("Deleted executables / archives / mods", ["Time (UTC)", "Path", "Note"],
+              sorted(deleted_rows, key=lambda r: r[0], reverse=True), cap=400)
+    rep.table("Renames", ["Time (UTC)", "Old name", "New name", "Folder"],
+              sorted(rename_rows, key=lambda r: r[0], reverse=True), cap=300)
+    return rep
+
+
+def deleted_paths(raw: dict | None) -> dict[str, int]:
+    out: dict[str, int] = defaultdict(int)
+    for vol in (raw or {}).get("volumes") or []:
+        for r in vol.get("records") or []:
+            if _has([str(x) for x in r.get("reasons") or []], "delete"):
+                out[(r.get("name") or "").lower()] = max(out[(r.get("name") or "").lower()], r.get("time_unix") or 0)
+    return out

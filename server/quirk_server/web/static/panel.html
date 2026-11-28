@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quirk — control panel</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    <span>quirk</span>
+  </a>
+  <div class="right">
+    <span id="who" class="muted small"></span>
+    <button id="usersBtn" class="btn btn-ghost btn-sm hidden">Moderators</button>
+    <button id="pwBtn" class="btn btn-ghost btn-sm">Password</button>
+    <button id="logoutBtn" class="btn btn-sm">Sign out</button>
+  </div>
+</header>
+<main class="container" id="app"></main>
+<script src="/static/panel.js"></script>
+</body>
+</html>

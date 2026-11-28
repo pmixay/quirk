@@ -1,0 +1,545 @@
+"""HTTP layer: public download page, moderator panel API, agent endpoints."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from contextlib import asynccontextmanager
+from importlib import resources
+from typing import Annotated, Any
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+from .. import auth, embed, pins as P, store
+from ..agent_api import AgentService
+from ..analysis import STAGE_TITLES, AnalysisRunner
+from ..analysis.context import unpack_raw
+from ..config import Settings
+from ..db import Database
+from ..keys import load_or_create_identity, public_key_b64
+from ..plan import PLAN
+from ..ratelimit import RateLimiter
+from ..report import normalize_severity
+
+log = logging.getLogger("quirk.web")
+MAX_AGENT_BODY = 64 * 1024 * 1024
+STATIC = resources.files("quirk_server.web") / "static"
+
+INTEGRITY_TITLES = {
+    "exe_hash": "Modified agent binary",
+    "challenge_failed": "Binary integrity challenge failed",
+    "challenge_skipped": "Binary integrity challenge skipped",
+    "challenge_unexpected": "Unexpected challenge answer",
+    "foreign_token": "Agent copy belongs to another PIN",
+    "reactivation": "Second activation attempt",
+    "unpatched_agent": "Agent not downloaded through this server",
+    "not_elevated": "Agent not running as administrator",
+    "clock_skew": "Player clock is off",
+    "sequence": "Replayed / out-of-order message",
+    "bad_message": "Message failed authentication",
+    "ip_change": "Agent IP changed during the scan",
+    "unexpected_result": "Result for a task that was not issued",
+    "wrong_result_kind": "Result of the wrong type",
+    "host_mismatch": "Hostname changed during the scan",
+    "pid_mismatch": "Agent PID changed during the scan",
+    "debugger": "Debugger attached to the agent",
+    "agent_not_listed": "Agent missing from its own process list",
+    "few_processes": "Implausibly short process list",
+    "memory_pids_missing": "Memory scan skipped Java processes",
+    "memory_too_fast": "Implausibly fast memory scan",
+    "elapsed": "Implausible task duration",
+    "next_while_busy": "Task order violated",
+    "agent_abort": "Scan interrupted on the player's PC",
+    "unknown_type": "Unknown message type",
+}
+
+
+class Core:
+    def __init__(self, settings: Settings) -> None:
+        settings.ensure_dirs()
+        self.settings = settings
+        self.db = Database(settings.db_path)
+        self.identity = load_or_create_identity(settings.key_path)
+        self.public_key = public_key_b64(self.identity)
+        self.agent_binary = embed.AgentBinary(settings.agent_exe)
+        self.limiter = RateLimiter()
+        self.analysis = AnalysisRunner(self.db, settings)
+        self.agent = AgentService(self)
+        self._stop = threading.Event()
+        self._sweeper: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._sweeper = threading.Thread(target=self._sweep_loop, name="sweeper", daemon=True)
+        self._sweeper.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.analysis.close()
+
+    def _sweep_loop(self) -> None:
+        while not self._stop.wait(10):
+            try:
+                self.sweep()
+            except Exception:
+                log.exception("sweeper failed")
+
+    def sweep(self) -> None:
+        now = store.now()
+        s = self.settings
+        for row in self.db.query("SELECT id FROM pins WHERE status IN ('created','downloaded') AND expires_at < ?", (now,)):
+            self.db.execute("UPDATE pins SET status = 'expired' WHERE id = ?", (row["id"],))
+            store.add_event(self.db, row["id"], "info", "PIN expired before the agent connected.")
+        for row in self.db.query("SELECT id, last_seen_at FROM pins WHERE status = 'in_progress' AND last_seen_at < ?",
+                                 (now - s.lost_after_secs,)):
+            self.db.execute("UPDATE pins SET status = 'lost' WHERE id = ?", (row["id"],))
+            store.add_event(self.db, row["id"], "error",
+                            f"No contact from the agent for {now - row['last_seen_at']} s — it may have crashed or been closed. "
+                            "Partial results are kept.")
+        for row in self.db.query("SELECT id FROM pins WHERE status IN ('in_progress','lost') AND activated_at < ?",
+                                 (now - s.max_scan_minutes * 60,)):
+            self.db.execute("UPDATE pins SET status = 'failed', finished_at = ? WHERE id = ?", (now, row["id"]))
+            self.db.execute("UPDATE sessions SET closed = 1 WHERE pin_id = ?", (row["id"],))
+            store.add_event(self.db, row["id"], "error", "Scan exceeded the maximum duration.")
+            store.recompute_verdict(self.db, row["id"])
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+def client_ip(request: Request, settings: Settings) -> str:
+    if settings.trust_proxy:
+        fwd = request.headers.get("x-forwarded-for")
+        if fwd:
+            return fwd.split(",")[-1].strip()[:64]
+    return request.client.host if request.client else "?"
+
+
+async def read_body(request: Request, limit: int) -> bytes:
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > limit:
+        raise HTTPException(413, "payload too large")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "payload too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def pin_summary(row: Any) -> dict[str, Any]:
+    status = row["status"]
+    verdict = row["mod_verdict"] or row["verdict"]
+    return {
+        "pin": row["pin"],
+        "note": row["note"],
+        "status": status,
+        "status_label": P.STATUS_LABELS.get(status, status),
+        "created_at": row["created_at"],
+        "expires_at": row["expires_at"],
+        "activated_at": row["activated_at"],
+        "finished_at": row["finished_at"],
+        "last_seen_at": row["last_seen_at"],
+        "progress_pct": row["progress_pct"],
+        "progress_msg": row["progress_msg"],
+        "hostname": row["hostname"],
+        "username": row["username"],
+        "client_ip": row["client_ip"],
+        "verdict": verdict,
+        "verdict_label": store.VERDICT_LABELS.get(verdict, verdict),
+        "auto_verdict": row["verdict"],
+        "mod_verdict": row["mod_verdict"],
+        "score": row["score"],
+        "created_by": row["created_by_name"] if "created_by_name" in row.keys() else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# auth dependencies (module level so FastAPI can resolve the annotations)
+# ---------------------------------------------------------------------------
+
+
+def current_user(request: Request) -> auth.User:
+    core: Core = request.app.state.core
+    user = auth.session_user(core.db, request.cookies.get(auth.COOKIE_NAME))
+    if user is None:
+        raise HTTPException(401, "not logged in")
+    if request.method not in ("GET", "HEAD") and not auth.csrf_ok(user, request.headers.get("x-csrf-token")):
+        raise HTTPException(403, "bad CSRF token")
+    return user
+
+
+def admin_user(user: Annotated[auth.User, Depends(current_user)]) -> auth.User:
+    if not user.is_admin:
+        raise HTTPException(403, "admin only")
+    return user
+
+
+User = Annotated[auth.User, Depends(current_user)]
+Admin = Annotated[auth.User, Depends(admin_user)]
+JsonBody = Annotated[dict, Body()]
+
+
+# ---------------------------------------------------------------------------
+# app factory
+# ---------------------------------------------------------------------------
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    core = Core(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        core.start()
+        yield
+        core.stop()
+
+    app = FastAPI(title="quirk", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.core = core
+    app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response: Response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def page(name: str) -> HTMLResponse:
+        return HTMLResponse((STATIC / name).read_text(encoding="utf-8"))
+
+    # -- public --------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        return page("index.html")
+
+    def _check_pin(pin_raw: str | None, ip: str) -> Any:
+        if not core.limiter.allow(f"pin:{ip}", 20, 600):
+            raise HTTPException(429, "Too many attempts. Wait a few minutes and try again.")
+        pin = P.normalize(pin_raw)
+        if pin is None:
+            raise HTTPException(400, "A PIN is 6 characters: digits and capital letters.")
+        row = core.db.query_one("SELECT * FROM pins WHERE pin = ?", (pin,))
+        now = store.now()
+        if row is None:
+            raise HTTPException(404, "PIN not found. Check it with your moderator.")
+        if row["status"] in P.ACTIVATABLE and row["expires_at"] < now:
+            raise HTTPException(410, "This PIN has expired. Ask your moderator for a new one.")
+        if row["status"] not in P.ACTIVATABLE:
+            msg = {
+                P.REVOKED: "This PIN was revoked.",
+                P.EXPIRED: "This PIN has expired. Ask your moderator for a new one.",
+            }.get(row["status"], "This PIN was already used.")
+            raise HTTPException(410, msg)
+        return row
+
+    @app.post("/api/public/verify")
+    def verify(request: Request, body: JsonBody) -> dict:
+        row = _check_pin(str(body.get("pin", ""))[:16], client_ip(request, settings))
+        if not core.agent_binary.available():
+            raise HTTPException(503, "The scanner is not available right now. Tell your moderator.")
+        return {"ok": True, "pin": row["pin"], "filename": P.download_filename(row["pin"]),
+                "expires_in": max(0, row["expires_at"] - store.now())}
+
+    @app.get("/download/{pin}")
+    def download(pin: str, request: Request) -> Response:
+        ip = client_ip(request, settings)
+        row = _check_pin(pin, ip)
+        try:
+            patched = core.agent_binary.patch(row["pin"], settings.public_url, core.public_key)
+        except (OSError, embed.EmbedError) as e:
+            log.error("agent patch failed: %s", e)
+            raise HTTPException(503, "The scanner is not available right now. Tell your moderator.") from e
+        now = store.now()
+        with core.db.tx() as c:
+            c.execute(
+                "INSERT INTO downloads (pin_id, token_hash, exe_sha256, exe_size, challenges, ip, user_agent, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], embed.token_hash(patched.token), patched.sha256, len(patched.data),
+                 json.dumps([ch.to_json() for ch in patched.challenges]), ip,
+                 (request.headers.get("user-agent") or "")[:300], now),
+            )
+            c.execute("UPDATE pins SET status = 'downloaded', downloaded_at = COALESCE(downloaded_at, ?) "
+                      "WHERE id = ? AND status IN ('created','downloaded')", (now, row["id"]))
+        store.add_event(core.db, row["id"], "info", f"Agent downloaded from {ip}.")
+        name = P.download_filename(row["pin"])
+        return Response(
+            patched.data,
+            media_type="application/vnd.microsoft.portable-executable",
+            headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+        )
+
+    # -- agent ---------------------------------------------------------------
+
+    def _agent_response(reply) -> Response:
+        if reply.text:
+            return Response(reply.body, status_code=reply.status, media_type="text/plain")
+        return Response(reply.body, status_code=reply.status, media_type="application/octet-stream")
+
+    @app.post("/api/agent/hello")
+    async def agent_hello(request: Request) -> Response:
+        body = await read_body(request, 256 * 1024)
+        return _agent_response(await run_in_threadpool(core.agent.hello, body, client_ip(request, settings)))
+
+    @app.post("/api/agent/msg")
+    async def agent_msg(request: Request) -> Response:
+        body = await read_body(request, MAX_AGENT_BODY)
+        return _agent_response(await run_in_threadpool(core.agent.message, body, client_ip(request, settings)))
+
+    # -- moderator auth --------------------------------------------------------
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page() -> HTMLResponse:
+        return page("login.html")
+
+    @app.post("/api/auth/login")
+    def login(request: Request, body: JsonBody) -> JSONResponse:
+        ip = client_ip(request, settings)
+        username = str(body.get("username", ""))[:64]
+        if not core.limiter.allow(f"login:{ip}", 10, 600) or not core.limiter.allow(f"login-user:{username.lower()}", 10, 600):
+            raise HTTPException(429, "Too many login attempts. Try again later.")
+        uid = auth.verify_login(core.db, username, str(body.get("password", ""))[:256])
+        if uid is None:
+            raise HTTPException(401, "Wrong username or password.")
+        token = auth.create_session(core.db, uid, ip, settings.session_hours)
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(auth.COOKIE_NAME, token, max_age=settings.session_hours * 3600, httponly=True,
+                        samesite="strict", secure=settings.secure_cookies, path="/")
+        return resp
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request) -> JSONResponse:
+        auth.destroy_session(core.db, request.cookies.get(auth.COOKIE_NAME))
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(auth.COOKIE_NAME, path="/")
+        return resp
+
+    # -- panel -----------------------------------------------------------------
+
+    @app.get("/panel", response_class=HTMLResponse)
+    def panel_page(request: Request) -> Response:
+        if auth.session_user(core.db, request.cookies.get(auth.COOKIE_NAME)) is None:
+            return RedirectResponse("/login", status_code=303)
+        return page("panel.html")
+
+    @app.get("/api/panel/me")
+    def me(user: User) -> dict:
+        return {
+            "username": user.username, "is_admin": user.is_admin, "csrf": user.csrf,
+            "pin_ttl_minutes": settings.pin_ttl_minutes, "pin_ttl_max_minutes": settings.pin_ttl_max_minutes,
+            "agent": core.agent_binary.status(), "public_url": settings.public_url,
+        }
+
+    @app.get("/api/panel/pins")
+    def list_pins(user: User, status: str = "", q: str = "", limit: int = 200) -> dict:
+        sql = ("SELECT p.*, u.username AS created_by_name FROM pins p LEFT JOIN users u ON u.id = p.created_by WHERE 1=1")
+        params: list[Any] = []
+        if status:
+            sql += " AND p.status = ?"
+            params.append(status)
+        if q:
+            sql += " AND (p.pin LIKE ? OR p.note LIKE ? OR p.hostname LIKE ? OR p.username LIKE ?)"
+            params += [f"%{q[:64]}%"] * 4
+        sql += " ORDER BY p.id DESC LIMIT ?"
+        params.append(max(1, min(limit, 1000)))
+        return {"pins": [pin_summary(r) for r in core.db.query(sql, params)], "now": store.now()}
+
+    @app.post("/api/panel/pins")
+    def create_pin(user: User, body: JsonBody) -> dict:
+        try:
+            ttl = int(body.get("ttl_minutes") or settings.pin_ttl_minutes)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "invalid TTL") from None
+        ttl = max(5, min(ttl, settings.pin_ttl_max_minutes))
+        note = str(body.get("note", "")).strip()[:200]
+        now = store.now()
+        for _ in range(20):
+            pin = P.generate()
+            try:
+                core.db.execute(
+                    "INSERT INTO pins (pin, note, created_by, created_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?)",
+                    (pin, note, user.id, now, now + ttl * 60, P.CREATED),
+                )
+                break
+            except Exception:
+                continue
+        else:
+            raise HTTPException(500, "could not allocate a PIN")
+        pid = core.db.scalar("SELECT id FROM pins WHERE pin = ?", (pin,))
+        store.add_event(core.db, pid, "info", f"PIN created by {user.username} (valid {ttl} min).")
+        return {"pin": pin, "expires_at": now + ttl * 60}
+
+    def _pin_row(pin: str) -> Any:
+        p = P.normalize(pin)
+        row = core.db.query_one(
+            "SELECT p.*, u.username AS created_by_name FROM pins p LEFT JOIN users u ON u.id = p.created_by WHERE p.pin = ?",
+            (p or "",),
+        )
+        if row is None:
+            raise HTTPException(404, "PIN not found")
+        return row
+
+    @app.get("/api/panel/pins/{pin}")
+    def pin_detail(pin: str, user: User) -> dict:
+        row = _pin_row(pin)
+        pid = row["id"]
+        results = {r["kind"]: r for r in core.db.query(
+            "SELECT kind, task_id, received_at, elapsed_ms, server_ms, error, analysis, analyzed_at FROM results WHERE pin_id = ?",
+            (pid,))}
+        sess = core.db.query_one("SELECT task_kind, challenge_state FROM sessions WHERE pin_id = ?", (pid,))
+        stages = []
+        for step in PLAN:
+            r = results.get(step.kind)
+            if r is None:
+                state = "running" if sess and sess["task_kind"] == step.kind else "pending"
+                stages.append({"kind": step.kind, "title": STAGE_TITLES.get(step.kind, step.kind), "state": state})
+                continue
+            entry = {"kind": step.kind, "title": STAGE_TITLES.get(step.kind, step.kind),
+                     "received_at": r["received_at"], "elapsed_ms": r["elapsed_ms"]}
+            if r["analysis"]:
+                entry["state"] = "error" if r["error"] else "done"
+                entry["report"] = json.loads(r["analysis"])
+            else:
+                entry["state"] = "analyzing"
+            stages.append(entry)
+        events = [dict(e) for e in core.db.query(
+            "SELECT ts, level, code, severity, message FROM events WHERE pin_id = ? ORDER BY id", (pid,))]
+        integrity = []
+        for e in events:
+            if e["level"] != "integrity":
+                continue
+            code = (e["code"] or "").split(":")[0]
+            integrity.append({"severity": normalize_severity(e["severity"]) or "info",
+                              "title": INTEGRITY_TITLES.get(code, code.replace("_", " ").capitalize()),
+                              "detail": e["message"], "category": "integrity"})
+        integrity.sort(key=lambda f: -["info", "warning", "detect"].index(f["severity"]))
+        counts = {"info": 0, "warning": 0, "detect": 0}
+        for s in stages:
+            for f in (s.get("report") or {}).get("findings") or []:
+                counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+        for f in integrity:
+            counts[f["severity"]] += 1
+        mod_by = core.db.scalar("SELECT username FROM users WHERE id = ?", (row["mod_verdict_by"],)) if row["mod_verdict_by"] else None
+        return {
+            **pin_summary(row),
+            "agent_version": row["agent_version"],
+            "machine_guid": row["machine_guid"],
+            "downloaded_at": row["downloaded_at"],
+            "mod_note": row["mod_note"],
+            "mod_verdict_by": mod_by,
+            "mod_verdict_at": row["mod_verdict_at"],
+            "challenge": sess["challenge_state"] if sess else None,
+            "counts": counts,
+            "integrity": integrity,
+            "stages": stages,
+            "events": [e for e in events if e["level"] != "integrity"],
+            "now": store.now(),
+        }
+
+    @app.post("/api/panel/pins/{pin}/revoke")
+    def revoke(pin: str, user: User) -> dict:
+        row = _pin_row(pin)
+        if row["status"] in P.FINAL:
+            raise HTTPException(409, "PIN is already final")
+        core.db.execute("UPDATE pins SET status = 'revoked', finished_at = ? WHERE id = ?", (store.now(), row["id"]))
+        store.add_event(core.db, row["id"], "info", f"Revoked by {user.username}.")
+        return {"ok": True}
+
+    @app.delete("/api/panel/pins/{pin}")
+    def delete_pin(pin: str, user: User) -> dict:
+        row = _pin_row(pin)
+        if row["status"] in P.LIVE:
+            raise HTTPException(409, "revoke the running scan first")
+        core.db.execute("DELETE FROM pins WHERE id = ?", (row["id"],))
+        return {"ok": True}
+
+    @app.post("/api/panel/pins/{pin}/verdict")
+    def set_verdict(pin: str, user: User, body: JsonBody) -> dict:
+        row = _pin_row(pin)
+        verdict = body.get("verdict") or None
+        if verdict not in (None, *store.VERDICTS):
+            raise HTTPException(400, "invalid verdict")
+        note = str(body.get("note", ""))[:2000]
+        core.db.execute(
+            "UPDATE pins SET mod_verdict = ?, mod_note = ?, mod_verdict_by = ?, mod_verdict_at = ? WHERE id = ?",
+            (verdict, note, user.id if verdict else None, store.now() if verdict else None, row["id"]),
+        )
+        store.add_event(core.db, row["id"], "info",
+                        f"{user.username} set the verdict to {store.VERDICT_LABELS.get(verdict, 'automatic')}." + (f" Note: {note}" if note else ""))
+        return {"ok": True}
+
+    @app.post("/api/panel/pins/{pin}/reanalyze")
+    def reanalyze(pin: str, user: User) -> dict:
+        row = _pin_row(pin)
+        kinds = [r["kind"] for r in core.db.query("SELECT kind FROM results WHERE pin_id = ?", (row["id"],))]
+        for k in kinds:
+            core.analysis.submit(row["id"], k)
+        return {"ok": True, "queued": len(kinds)}
+
+    @app.get("/api/panel/pins/{pin}/export")
+    def export(pin: str, user: User) -> Response:
+        row = _pin_row(pin)
+        data = {"pin": pin_summary(row), "results": {}, "events": []}
+        for r in core.db.query("SELECT * FROM results WHERE pin_id = ?", (row["id"],)):
+            data["results"][r["kind"]] = {
+                "raw": unpack_raw(r["raw"]), "error": r["error"],
+                "analysis": json.loads(r["analysis"]) if r["analysis"] else None,
+            }
+        data["events"] = [dict(e) for e in core.db.query("SELECT * FROM events WHERE pin_id = ? ORDER BY id", (row["id"],))]
+        return Response(json.dumps(data, indent=1, default=str), media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="quirk-{row["pin"]}-report.json"'})
+
+    # -- users -----------------------------------------------------------------
+
+    @app.get("/api/panel/users")
+    def users(user: Admin) -> dict:
+        return {"users": [dict(r) for r in core.db.query("SELECT id, username, is_admin, created_at FROM users ORDER BY id")]}
+
+    @app.post("/api/panel/users")
+    def add_user(user: Admin, body: JsonBody) -> dict:
+        try:
+            uid = auth.create_user(core.db, str(body.get("username", "")).strip(), str(body.get("password", "")),
+                                   bool(body.get("is_admin")))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"id": uid}
+
+    @app.delete("/api/panel/users/{uid}")
+    def del_user(uid: int, user: Admin) -> dict:
+        if uid == user.id:
+            raise HTTPException(400, "you cannot delete yourself")
+        core.db.execute("DELETE FROM users WHERE id = ?", (uid,))
+        return {"ok": True}
+
+    @app.post("/api/panel/password")
+    def change_password(user: User, body: JsonBody) -> dict:
+        if auth.verify_login(core.db, user.username, str(body.get("current", ""))) is None:
+            raise HTTPException(403, "current password is wrong")
+        try:
+            auth.set_password(core.db, user.id, str(body.get("new", "")))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
+    @app.get("/healthz")
+    def health() -> dict:
+        return {"ok": True, "time": time.time()}
+
+    return app
+

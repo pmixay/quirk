@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import re
+
+from .. import signatures as sig
+from ..plan import memory_signature_table
+from ..report import StageReport, severity_rank
+from .common import in_user_dir, in_windows_dir
+from .context import AnalysisContext
+from .names import match_exec_name
+
+#: SizeOfImage of injected DLLs named in the 6.0 guide (8.95 / 8.9 / 1.54 /
+#: 1.43 / 1.42 MB). Only used together with "no version info" + user folder.
+BANNED_MODULE_SIZES = (9_384_755, 9_332_326, 1_613_824, 1_499_136, 1_488_896)
+#: Natives that legitimately get extracted to %TEMP% and loaded by Java.
+_TEMP_NATIVE_HINTS = ("lwjgl", "jna", "jnidispatch", "glfw", "openal", "jemalloc", "sqlite", "netty", "jinput",
+                      "discord", "conscrypt", "zstd", "lz4", "snappy", "brotli", "jansi", "imgui-java")
+
+_IDENT = r"[A-Za-z0-9_$]"
+
+
+def _looks_like_code(context: str, pattern: str) -> bool:
+    """True when the match sits inside a Java package/class path such as
+    ``net/wurstclient/hacks`` or ``Lnet.ccbluex.liquidbounce;``."""
+    if any(c in pattern for c in "/."):
+        return True
+    low, pat = context.lower(), pattern.lower()
+    for m in re.finditer(re.escape(pat), low):
+        before = low[max(0, m.start() - 2) : m.start()]
+        after = low[m.end() : m.end() + 2]
+        if re.match(rf"[/.]{_IDENT}", after) or re.search(rf"{_IDENT}[/.]$", before):
+            return True
+        if re.match(r"client[/.]", low[m.end() : m.end() + 7]):
+            return True
+    return False
+
+
+def _size_matches(size: int) -> bool:
+    return any(abs(size - s) <= s * 0.005 for s in BANNED_MODULE_SIZES)
+
+
+def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
+    rep = StageReport("memory_scan", "Memory")
+    table = {wid: idx for wid, idx, _ in memory_signature_table()}
+    procs = [p for p in raw.get("processes") or [] if isinstance(p, dict)]
+    rep.stat("Java processes scanned", sum(1 for p in procs if p.get("opened")))
+    rep.stat("Memory scanned", f"{sum(int(p.get('bytes_scanned') or 0) for p in procs) >> 20} MiB")
+    total_hits = 0
+    generic_rows: list[list] = []
+
+    for p in procs:
+        pid, pname = p.get("pid"), p.get("name") or "java"
+        label = f"{pname} (PID {pid})"
+        if not p.get("opened"):
+            rep.add("warning", f"Could not read memory of {label}", p.get("error") or "", "memory")
+            continue
+        if p.get("truncated"):
+            rep.add("info", f"Memory scan of {label} hit the size limit", f"{int(p.get('bytes_scanned') or 0) >> 20} MiB scanned")
+
+        # -- signatures -----------------------------------------------------
+        agg: dict[int, dict] = {}
+        for h in p.get("hits") or []:
+            idx = table.get(h.get("sig_id"))
+            if idx is None:
+                continue
+            a = agg.setdefault(idx, {"count": 0, "encodings": set(), "contexts": []})
+            a["count"] += int(h.get("count") or 0)
+            a["encodings"].add(h.get("encoding") or "")
+            a["contexts"].extend(h.get("contexts") or [])
+        sig_rows = []
+        for idx, a in sorted(agg.items(), key=lambda kv: -kv[1]["count"]):
+            s = sig.MEMORY_SIGNATURES[idx]
+            total_hits += a["count"]
+            code = any(_looks_like_code(c, s.pattern) for c in a["contexts"])
+            severity = s.code_severity if (code and s.code_severity) else s.severity
+            sample = (a["contexts"][0] if a["contexts"] else "")[:160]
+            row = [s.client, s.pattern, a["count"], ", ".join(sorted(a["encodings"])), "yes" if code else "", sample]
+            if a["count"] < s.min_count or severity == "info":
+                generic_rows.append([label, *row])
+                continue
+            sig_rows.append(row)
+            rep.add(severity, f"{s.client} signature in {label}",
+                    f"'{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}. Context: {sample}",
+                    "signature")
+        rep.table(f"Signature hits — {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True)
+
+        # -- loaded / unloaded modules ----------------------------------------
+        mod_rows = []
+        for m in p.get("modules") or []:
+            path, name = m.get("path") or "", (m.get("name") or "").lower()
+            reasons: list[tuple[str, str]] = []
+            if name in sig.CHEAT_DLL_NAMES:
+                reasons.append(("detect", "known cheat DLL name"))
+            for h in match_exec_name(name):
+                if h.severity == "detect":
+                    reasons.append(("detect", f"name matches {h.label}"))
+            user = in_user_dir(path) and not any(t in path.lower() for t in _TEMP_NATIVE_HINTS)
+            if user and not m.get("has_version_info", True):
+                sev = "detect" if _size_matches(int(m.get("size") or 0)) else "warning"
+                reasons.append((sev, "DLL without version info loaded from a user folder"))
+            elif user:
+                reasons.append(("info", "DLL loaded from a user folder"))
+            if re.fullmatch(r"c_\d{3,5}\.dll", name):
+                reasons.append(("detect", "DLL named like a code page file (C_1251.NLS disguise)"))
+            for sev, why in reasons:
+                if severity_rank(sev) >= severity_rank("warning"):
+                    rep.add(sev, f"Suspicious module in {label}: {m.get('name')}", f"{why}: {path}", "module")
+            if reasons:
+                mod_rows.append([m.get("name"), path, int(m.get("size") or 0), "yes" if m.get("has_version_info") else "no",
+                                 "; ".join(r[1] for r in reasons)])
+        rep.table(f"Flagged modules — {label}", ["Name", "Path", "Size", "Version info", "Reasons"], mod_rows)
+
+        unl_rows = []
+        for u in p.get("unloaded_modules") or []:
+            name = (u.get("name") or "").lower()
+            reason = ""
+            if name in sig.CHEAT_DLL_NAMES or any(h.severity == "detect" for h in match_exec_name(name)):
+                reason = "cheat DLL name"
+                rep.add("detect", f"Cheat DLL was loaded and unloaded in {label}", u.get("name") or "", "module")
+            elif _size_matches(int(u.get("size") or 0)) and not name.endswith((".nls", ".mui")):
+                reason = "size of a known injected DLL"
+                rep.add("warning", f"Unloaded DLL with the size of a known cheat in {label}",
+                        f"{u.get('name')} ({u.get('size')} bytes)", "module")
+            unl_rows.append([u.get("name"), hex(int(u.get("base") or 0)), int(u.get("size") or 0), reason])
+        rep.table(f"Recently unloaded DLLs — {label}", ["Name", "Base", "Size", "Note"], unl_rows)
+
+        # -- injection indicators -------------------------------------------
+        for r in p.get("private_pe") or []:
+            rep.add("detect", f"Manually mapped PE image in {label}",
+                    f"Private executable memory at {hex(int(r.get('base') or 0))} ({int(r.get('size') or 0)} bytes) starts with a PE header "
+                    "— typical for injected DLLs that hide from the module list.", "injection")
+        for r in p.get("unlisted_images") or []:
+            path = r.get("mapped_path") or "?"
+            if in_windows_dir(path) or path.lower().endswith((".mui", ".nls")):
+                continue
+            sev = "detect" if in_user_dir(path) else "warning"
+            rep.add(sev, f"Image mapped but hidden from the module list in {label}", path, "injection")
+        for r in p.get("api_regions") or []:
+            markers = set(r.get("markers") or [])
+            groups = [g for g, apis in sig.INJECTION_API_GROUPS.items() if markers & set(apis)]
+            if not groups:
+                continue
+            sev = max((sig.INJECTION_RISK.get(g, "info") for g in groups), key=severity_rank)
+            rep.add(sev, f"Injected code strings in {label}",
+                    f"Private executable region {hex(int(r.get('base') or 0))} references {', '.join(sorted(markers))} "
+                    f"({', '.join(groups)}).", "injection")
+
+        for title in p.get("window_titles") or []:
+            for tok in re.split(r"[^a-z0-9]+", title.lower()):
+                if tok in {"nursultan", "wexside", "celestial", "akrien", "liquidbounce", "wurst", "meteor", "impact",
+                           "expensive", "neverhook", "deadcode", "doomsday", "rusherhack", "thunderhack", "aristois"}:
+                    rep.add("detect", f"Cheat client name in the game window title ({label})", title, "window")
+                    break
+        rep.table(f"Window titles — {label}", ["Title"], [[t] for t in p.get("window_titles") or []])
+        rep.table(
+            f"Modules — {label}",
+            ["Name", "Path", "Size", "Version info"],
+            [[m.get("name"), m.get("path"), int(m.get("size") or 0), "yes" if m.get("has_version_info") else "no"]
+             for m in p.get("modules") or []],
+            cap=400,
+        )
+
+    rep.stat("Signature hits", total_hits)
+    rep.table("Generic / low-confidence strings (context only)",
+              ["Process", "Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], generic_rows)
+    if not procs:
+        rep.add("info", "No Java process was running during the scan")
+    return rep
