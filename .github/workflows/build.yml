@@ -39,7 +39,6 @@ jobs:
           name: quirk-agent-windows-x64
           path: target/release/quirk.exe
           archive: true
-          retention-days: 90
           if-no-files-found: error
           compression-level: 9
 
