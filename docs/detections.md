@@ -34,6 +34,18 @@ Agents not running as administrator are refused at the handshake.
 | Hostname or agent PID changes during the scan; agent missing from its own process list | detect |
 | Clock skew > 5 min, IP change, implausible task durations or memory throughput, too few processes, memory scan skipped requested PIDs, scan aborted on the PC, second activation attempt | warning |
 
+## Virtual machine / sandbox (first stage)
+
+Runs before anything else; the agent only collects raw evidence, the rules are on the server
+([vm-detection.md](vm-detection.md)). A Hyper-V host (VBS, HVCI, WSL2, Docker, the Sandbox feature) is recognised by its
+root-partition CPUID privileges and is never flagged.
+
+| Check | Level |
+|---|---|
+| Scanner runs inside a virtual machine or Windows Sandbox: strong evidence from 2 or more families (VM firmware strings, VM PCI ids or emulated legacy chipset, virtual disks / buses, running guest drivers, guest tools, VM MAC on a hardware adapter, guest CPUID signature / Hyper-V child partition / nested flag / QEMU CPU model, Sandbox user), or one strong family plus medium evidence from 2 others | detect |
+| One strong VM family only (e.g. only VMware PCI ids, only a VM MAC); medium indicators from 2 families (hidden-hypervisor CPUID timing, WAET table, ACPI OEM ids patched at runtime, emulated legacy NIC / audio, OVMF / SeaBIOS firmware) | warning |
+| One medium indicator (timing alone is not reported); virtualization software installed (VirtualBox, VMware, Hyper-V, WSL, Docker); a VM running during the check; Remote Desktop session; VM-like hardware profile next to another indicator | info |
+
 ## System
 
 | Check | Level |

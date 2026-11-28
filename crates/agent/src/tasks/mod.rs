@@ -16,6 +16,7 @@ pub mod services;
 pub mod system;
 pub mod userassist;
 pub mod usn;
+pub mod vm;
 
 use quirk_proto::msg::{TaskResult, TaskSpec};
 
@@ -44,6 +45,7 @@ pub fn run(spec: &TaskSpec, ctx: &TaskCtx) -> Result<TaskResult, String> {
         TaskSpec::ReadFiles(s) => TaskResult::ReadFiles(files::read_files(s, ctx)?),
         TaskSpec::StatPaths(s) => TaskResult::StatPaths(files::stat_paths(s, ctx)?),
         TaskSpec::JvmProbe(s) => TaskResult::JvmProbe(jvm::collect(s, ctx)?),
+        TaskSpec::VmCheck(s) => TaskResult::VmCheck(vm::collect(s, ctx)?),
     })
 }
 

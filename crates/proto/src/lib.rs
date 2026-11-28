@@ -7,6 +7,7 @@
 //!   every agent <-> server message, independent of TLS.
 //! * [`msg`] – handshake, task and result messages.
 //! * [`probe`] – exchange with the JVM probe injected into the game process.
+//! * [`vm`] – raw evidence of the virtual machine check.
 
 pub mod b64;
 pub mod crypto;
@@ -15,6 +16,7 @@ pub mod embed;
 pub mod msg;
 pub mod pin;
 pub mod probe;
+pub mod vm;
 
 /// Bumped whenever the wire format changes incompatibly.
 pub const PROTOCOL_VERSION: u32 = 1;

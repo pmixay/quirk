@@ -7,6 +7,8 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
 
+pub use crate::vm::{VmCheckResult, VmCheckSpec};
+
 /// Hard cap on decompressed message size accepted by either side.
 pub const MAX_MESSAGE_BYTES: u64 = 96 * 1024 * 1024;
 
@@ -179,6 +181,7 @@ pub enum TaskSpec {
     ReadFiles(ReadFilesSpec),
     StatPaths(StatPathsSpec),
     JvmProbe(JvmProbeSpec),
+    VmCheck(VmCheckSpec),
 }
 
 impl TaskSpec {
@@ -201,6 +204,7 @@ impl TaskSpec {
             TaskSpec::ReadFiles(_) => TaskKind::ReadFiles,
             TaskSpec::StatPaths(_) => TaskKind::StatPaths,
             TaskSpec::JvmProbe(_) => TaskKind::JvmProbe,
+            TaskSpec::VmCheck(_) => TaskKind::VmCheck,
         }
     }
 }
@@ -225,6 +229,7 @@ pub enum TaskKind {
     ReadFiles,
     StatPaths,
     JvmProbe,
+    VmCheck,
 }
 
 impl TaskKind {
@@ -247,6 +252,7 @@ impl TaskKind {
             TaskKind::ReadFiles => "read_files",
             TaskKind::StatPaths => "stat_paths",
             TaskKind::JvmProbe => "jvm_probe",
+            TaskKind::VmCheck => "vm_check",
         }
     }
 
@@ -269,6 +275,7 @@ impl TaskKind {
             "read_files" => TaskKind::ReadFiles,
             "stat_paths" => TaskKind::StatPaths,
             "jvm_probe" => TaskKind::JvmProbe,
+            "vm_check" => TaskKind::VmCheck,
             _ => return None,
         })
     }
@@ -295,6 +302,7 @@ pub enum TaskResult {
     ReadFiles(ReadFilesResult),
     StatPaths(StatPathsResult),
     JvmProbe(JvmProbeResult),
+    VmCheck(VmCheckResult),
 }
 
 impl TaskResult {
@@ -317,6 +325,7 @@ impl TaskResult {
             TaskResult::ReadFiles(_) => TaskKind::ReadFiles,
             TaskResult::StatPaths(_) => TaskKind::StatPaths,
             TaskResult::JvmProbe(_) => TaskKind::JvmProbe,
+            TaskResult::VmCheck(_) => TaskKind::VmCheck,
         }
     }
 }
@@ -1073,6 +1082,7 @@ mod tests {
             TaskKind::ReadFiles,
             TaskKind::StatPaths,
             TaskKind::JvmProbe,
+            TaskKind::VmCheck,
         ] {
             assert_eq!(TaskKind::parse(k.as_str()), Some(k));
         }

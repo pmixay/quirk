@@ -29,6 +29,7 @@ Analyzer = Callable[[dict, AnalysisContext], StageReport]
 ANALYSIS_VERSION = 1
 
 STAGE_TITLES = {
+    "vm_check": "Virtual machine",
     "system_info": "System",
     "processes": "Processes",
     "jvm_probe": "Game internals",
@@ -67,9 +68,11 @@ def _analyzers() -> dict[str, Analyzer]:
         traces,
         userassist,
         usn,
+        vm,
     )
 
     return {
+        "vm_check": vm.analyze,
         "system_info": system.analyze,
         "processes": processes.analyze,
         "jvm_probe": jvm.analyze,

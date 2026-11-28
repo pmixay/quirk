@@ -169,6 +169,36 @@ def benign_result(task: dict) -> dict:
         base.update({"available": True, "processes": [
             {"pid": pid, "injected": True, "module_name": "qp0123456789ab.dll", "elapsed_ms": 40, "report": benign_probe_report()}
             for pid in task["spec"]["pids"]]})
+    elif kind == "vm_check":
+        # Plain Windows 11 with VBS: the OS is the Hyper-V root partition
+        # ("Microsoft Hv", CreatePartitions privilege), real firmware and PCI ids.
+        base.update({
+            "cpu": {"supported": True, "vendor": "GenuineIntel", "brand": "12th Gen Intel(R) Core(TM) i7-12700K", "max_basic_leaf": 32,
+                    "hypervisor_bit": True,
+                    "leaves": [{"leaf": 0x40000000, "subleaf": 0, "eax": 0x4000000C, "ebx": 0x7263694D, "ecx": 0x666F736F, "edx": 0x76482074},
+                               {"leaf": 0x40000003, "subleaf": 0, "eax": 0x3FFF, "ebx": 0x2BB9FF, "ecx": 2, "edx": 0xBFFFFBB2}]},
+            "timing": {"samples": 200, "rdtsc": {"min": 30, "median": 32, "p90": 36}, "cpuid": {"min": 1900, "median": 2100, "p90": 2600},
+                       "baseline": {"min": 280, "median": 300, "p90": 330}, "baseline_ops": 100},
+            "smbios": {"available": True, "version": "3.4", "bios_vendor": "American Megatrends International, LLC.", "bios_version": "1.A0",
+                       "system_manufacturer": "Micro-Star International Co., Ltd.", "system_product": "MS-7D25", "system_serial": "To be filled by O.E.M.",
+                       "board_manufacturer": "Micro-Star International Co., Ltd.", "board_product": "PRO Z690-A WIFI DDR4(MS-7D25)",
+                       "memory_devices": ["Kingston | KF3200C16D4/16GX"], "strings": ["Default string"]},
+            "acpi": [{"signature": "FACP", "oem_id": "ALASKA", "oem_table_id": "A M I", "creator_id": "AMI", "length": 276, "markers": []}],
+            "devices": [{"instance_id": "PCI\\VEN_10DE&DEV_2484&SUBSYS_38811462&REV_A1\\4&1",
+                         "description": "NVIDIA GeForce RTX 3070", "class": "Display", "service": "nvlddmkm"},
+                        {"instance_id": "ROOT\\VMS_MP\\0000", "description": "Hyper-V Virtual Ethernet Adapter", "class": "Net", "service": "VMSMP"}],
+            "services": [{"name": "vmcompute", "display_name": "Hyper-V Host Compute Service", "driver": False, "state": "running"},
+                         {"name": "vmicheartbeat", "display_name": "Hyper-V Heartbeat Service", "driver": False, "state": "stopped"}],
+            "processes": ["explorer.exe", "javaw.exe", "vmmemwsl"],
+            "adapters": [{"guid": "{1}", "description": "Realtek PCIe 2.5GbE Family Controller", "mac": "04-7C-16-AA-BB-CC", "if_type": 6,
+                          "has_gateway": True, "pnp_instance_id": "PCI\\VEN_10EC&DEV_8125&SUBSYS_7D251462&REV_05\\4&2"},
+                         {"guid": "{2}", "description": "Hyper-V Virtual Ethernet Adapter", "mac": "00-15-5D-A1-B2-C3", "if_type": 6,
+                          "has_gateway": False, "pnp_instance_id": "ROOT\\VMS_MP\\0000"}],
+            "registry": [], "errors": [],
+            "host": {"native_arch": "x64", "firmware_type": "uefi", "logical_cpus": 20, "ram_mb": 32768, "system_disk_bytes": 1_000_000_000_000,
+                     "username": "steve", "user_profile": "C:\\Users\\steve", "computer_name": "DESKTOP-1", "remote_session": False,
+                     "session_name": "Console"},
+        })
     return base
 
 
@@ -227,7 +257,7 @@ def test_full_clean_scan(env):
     assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "in_progress"
     final, kinds = run_scan(agent)
     assert final["type"] == "done"
-    assert kinds[:4] == ["system_info", "processes", "jvm_probe", "memory_scan"]
+    assert kinds[:5] == ["vm_check", "system_info", "processes", "jvm_probe", "memory_scan"]
     assert "usn_journal" in kinds and "stat_paths" in kinds
     wait_analysis(core, pin)
     d = client.get(f"/api/panel/pins/{pin}").json()
@@ -331,7 +361,7 @@ def test_lost_then_partial_results_visible(env):
     d = client.get(f"/api/panel/pins/{pin}").json()
     assert d["status"] == "lost"
     done = [s for s in d["stages"] if s["state"] == "done"]
-    assert done and done[0]["kind"] == "system_info"
+    assert done and done[0]["kind"] == "vm_check"
 
 
 def test_detections_flow_into_verdict(env):
