@@ -372,6 +372,10 @@ class AgentService:
                 integrity(self.db, pin_id, "warning", f"elapsed:{kind}",
                           f"Agent claims {kind} took {elapsed} ms but only {server_ms} ms passed on the server.")
             actx._cache.pop(kind, None)
+            if kind in ("processes", "jvm_probe"):
+                # these define the scanner's own traces: rebuild the filter
+                actx._self = None
+                actx._cache.clear()
             submit.append((pin_id, kind))
             c.execute("UPDATE sessions SET task_id = NULL, task_kind = NULL WHERE id = ?", (sess["id"],))
             return self._next_task(c, sess, pin_id, actx)

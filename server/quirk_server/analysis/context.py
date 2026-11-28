@@ -32,10 +32,26 @@ class AnalysisContext:
     #: Shared HTTP client for outbound lookups (Modrinth); ``None`` = offline.
     http: httpx.Client | None = None
     _cache: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    _self: Any = None
+
+    def _unfiltered(self, kind: str) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT raw FROM results WHERE pin_id = ? AND kind = ?", (self.pin_id, kind))
+        return unpack_raw(row["raw"]) if row else None
+
+    def self_identity(self):
+        """The scanner's own traces (see :mod:`.selfid`)."""
+        if self._self is None:
+            from .selfid import SelfIdentity
+
+            self._self = SelfIdentity(self.db, self.pin_id, self._unfiltered("processes"), self._unfiltered("jvm_probe"))
+        return self._self
+
+    def without_self(self, raw: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if raw is None else self.self_identity().strip(raw)
 
     def stage_raw(self, kind: str) -> dict[str, Any] | None:
-        """Raw result of another task of the same scan (e.g. ``processes``)."""
+        """Raw result of another task of the same scan (e.g. ``processes``),
+        without the scanner's own traces."""
         if kind not in self._cache:
-            row = self.db.query_one("SELECT raw FROM results WHERE pin_id = ? AND kind = ?", (self.pin_id, kind))
-            self._cache[kind] = unpack_raw(row["raw"]) if row else None
+            self._cache[kind] = self.without_self(self._unfiltered(kind))
         return self._cache[kind]

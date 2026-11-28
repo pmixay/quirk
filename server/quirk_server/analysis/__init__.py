@@ -149,7 +149,7 @@ class AnalysisRunner:
                 rep = StageReport(kind, title, error="no analyzer for this task")
             else:
                 ctx = AnalysisContext(self.db, self.settings, pin_id, self.http if self.settings.modrinth_enabled else None)
-                rep = analyzer(raw, ctx)
+                rep = analyzer(ctx.without_self(raw) or {}, ctx)
                 rep.stage, rep.title = kind, rep.title or title
         self._store(pin_id, kind, rep)
 

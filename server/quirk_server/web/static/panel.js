@@ -293,11 +293,9 @@
     }
 
     function noGameBanner() {
-        return h("div", { class: "card banner-warn", role: "alert" },
+        return h("div", { class: "card banner-warn", role: "alert", "data-tip": "Minecraft was not running during the check, so the game itself could not be inspected." },
             h("span", { class: "banner-icon", text: "!" }),
-            h("div", { class: "minw0" },
-                h("div", { class: "banner-title", text: "No game instance detected" }),
-                h("div", { class: "banner-text", text: "Minecraft was not running during the check, so the game itself could not be inspected." })));
+            h("span", { class: "banner-title", text: "No game instance detected" }));
     }
 
     function allFindings(d) {

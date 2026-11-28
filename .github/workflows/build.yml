@@ -38,12 +38,6 @@ jobs:
           print(f"quirk.exe: {len(data)} bytes, embed marker found {n} time(s)")
           assert n == 1, "the server can only patch a binary with exactly one embed marker"
 
-      # Injects the probe into every JDK the runner has (Java 8 to 21) and checks the report.
-      - name: Inject the probe into real JVMs
-        env:
-          QUIRK_REQUIRE_PROBE: "1"
-        run: cargo test --release --locked -p quirk-agent jvm -- --ignored --nocapture
-
       # archive: true zips the upload, so the downloaded artifact is a zip that
       # contains nothing but quirk.exe.
       - uses: actions/upload-artifact@v7
@@ -53,6 +47,13 @@ jobs:
           archive: true
           if-no-files-found: error
           compression-level: 9
+
+      # After the upload, so a failing test never costs the artifact.
+      # Injects the probe into every JDK the runner has (Java 8 to 21) and checks the report.
+      - name: Inject the probe into real JVMs
+        env:
+          QUIRK_REQUIRE_PROBE: "1"
+        run: cargo test --release --locked -p quirk-agent jvm -- --ignored --nocapture
 
   tests:
     name: Tests (Rust + server)
