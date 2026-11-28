@@ -195,6 +195,7 @@ pub enum TaskSpec {
     ReadFiles(ReadFilesSpec),
     StatPaths(StatPathsSpec),
     JvmProbe(JvmProbeSpec),
+    UploadFiles(UploadFilesSpec),
     VmCheck(VmCheckSpec),
 }
 
@@ -218,6 +219,7 @@ impl TaskSpec {
             TaskSpec::ReadFiles(_) => TaskKind::ReadFiles,
             TaskSpec::StatPaths(_) => TaskKind::StatPaths,
             TaskSpec::JvmProbe(_) => TaskKind::JvmProbe,
+            TaskSpec::UploadFiles(_) => TaskKind::UploadFiles,
             TaskSpec::VmCheck(_) => TaskKind::VmCheck,
         }
     }
@@ -243,6 +245,7 @@ pub enum TaskKind {
     ReadFiles,
     StatPaths,
     JvmProbe,
+    UploadFiles,
     VmCheck,
 }
 
@@ -266,6 +269,7 @@ impl TaskKind {
             TaskKind::ReadFiles => "read_files",
             TaskKind::StatPaths => "stat_paths",
             TaskKind::JvmProbe => "jvm_probe",
+            TaskKind::UploadFiles => "upload_files",
             TaskKind::VmCheck => "vm_check",
         }
     }
@@ -289,6 +293,7 @@ impl TaskKind {
             "read_files" => TaskKind::ReadFiles,
             "stat_paths" => TaskKind::StatPaths,
             "jvm_probe" => TaskKind::JvmProbe,
+            "upload_files" => TaskKind::UploadFiles,
             "vm_check" => TaskKind::VmCheck,
             _ => return None,
         })
@@ -316,6 +321,7 @@ pub enum TaskResult {
     ReadFiles(ReadFilesResult),
     StatPaths(StatPathsResult),
     JvmProbe(JvmProbeResult),
+    UploadFiles(UploadFilesResult),
     VmCheck(VmCheckResult),
 }
 
@@ -339,6 +345,7 @@ impl TaskResult {
             TaskResult::ReadFiles(_) => TaskKind::ReadFiles,
             TaskResult::StatPaths(_) => TaskKind::StatPaths,
             TaskResult::JvmProbe(_) => TaskKind::JvmProbe,
+            TaskResult::UploadFiles(_) => TaskKind::UploadFiles,
             TaskResult::VmCheck(_) => TaskKind::VmCheck,
         }
     }
@@ -1235,6 +1242,72 @@ pub struct PathStat {
     pub sha256: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Upload of files the server cannot identify by hash (unknown mods), for
+// analysis of their bytes on the server.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadFilesSpec {
+    pub files: Vec<UploadRequest>,
+    /// Files larger than this are not read (status `too_large`). 0 = no cap.
+    #[serde(default)]
+    pub max_file_bytes: u64,
+    /// Total bytes of file data in this task's answer (status `over_budget`
+    /// for files that no longer fit). 0 = no cap.
+    #[serde(default)]
+    pub max_total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadRequest {
+    pub path: String,
+    /// Size the server expects (from `mod_scan`); 0 = not checked.
+    #[serde(default)]
+    pub size: u64,
+    /// Expected lower-case hex digests (any subset). The file is sent only
+    /// when its size and every given digest still match (status `changed`
+    /// otherwise).
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub sha512: Option<String>,
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub md5: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadFilesResult {
+    #[serde(default)]
+    pub files: Vec<UploadedFile>,
+    /// Bytes of file data in this answer.
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadedFile {
+    pub path: String,
+    /// `sent`, `changed`, `missing`, `too_large`, `over_budget`, `error`,
+    /// `cancelled`.
+    pub status: String,
+    /// Current size on disk (0 when unknown).
+    #[serde(default)]
+    pub size: u64,
+    /// Digests of the bytes read (also for `changed`).
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub sha512: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// File content, only for `sent`.
+    #[serde(default, with = "crate::b64::bytes")]
+    pub data: Vec<u8>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1320,9 +1393,32 @@ mod tests {
             TaskKind::ReadFiles,
             TaskKind::StatPaths,
             TaskKind::JvmProbe,
+            TaskKind::UploadFiles,
             TaskKind::VmCheck,
         ] {
             assert_eq!(TaskKind::parse(k.as_str()), Some(k));
         }
+    }
+
+    #[test]
+    fn upload_spec_is_additive() {
+        // Only `files` and `path` are required; everything else defaults.
+        let spec: TaskSpec = serde_json::from_str(r#"{"kind":"upload_files","files":[{"path":"C:\\m.jar"}]}"#).unwrap();
+        match spec {
+            TaskSpec::UploadFiles(s) => {
+                assert_eq!(s.files.len(), 1);
+                assert_eq!((s.max_file_bytes, s.files[0].size), (0, 0));
+                assert!(s.files[0].sha512.is_none());
+            }
+            _ => panic!("wrong variant"),
+        }
+        let r = TaskResult::UploadFiles(UploadFilesResult {
+            files: vec![UploadedFile { path: "a".into(), status: "sent".into(), size: 3, data: b"abc".to_vec(), ..Default::default() }],
+            total_bytes: 3,
+        });
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains(r#""data":"YWJj""#), "{json}");
+        let back: TaskResult = serde_json::from_str(r#"{"kind":"upload_files","files":[{"path":"a","status":"missing"}]}"#).unwrap();
+        assert!(matches!(back, TaskResult::UploadFiles(ref u) if u.files[0].data.is_empty()));
     }
 }

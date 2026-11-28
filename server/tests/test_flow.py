@@ -165,6 +165,9 @@ def benign_result(task: dict) -> dict:
         base["entries"] = [{"path": p, "exists": False, "is_dir": False, "size": 0, "attributes": 0} for p in task["spec"]["paths"]]
     elif kind == "mod_scan":
         base.update({"scanned_dirs": [], "jars": [], "archives": [], "archives_total": 0, "truncated": False, "errors": []})
+    elif kind == "upload_files":
+        # this fake agent has no files on disk: every requested file is gone
+        base.update({"files": [{"path": f["path"], "status": "missing"} for f in task["spec"]["files"]], "total_bytes": 0})
     elif kind == "jvm_probe":
         base.update({"available": True, "processes": [
             {"pid": pid, "injected": True, "module_name": "qp0123456789ab.dll", "elapsed_ms": 40, "report": benign_probe_report()}
@@ -259,6 +262,7 @@ def test_full_clean_scan(env):
     assert final["type"] == "done"
     assert kinds[:5] == ["vm_check", "system_info", "processes", "jvm_probe", "memory_scan"]
     assert "usn_journal" in kinds and "stat_paths" in kinds
+    assert "upload_files" not in kinds  # no jars, nothing to upload
     wait_analysis(core, pin)
     d = client.get(f"/api/panel/pins/{pin}").json()
     assert d["status"] == "finished"
@@ -505,3 +509,31 @@ def test_game_running_has_no_notice(env):
     assert final["type"] == "done" and final["notices"] == []
     wait_analysis(core, pin)
     assert client.get(f"/api/panel/pins/{pin}").json()["no_game"] is False
+
+
+def test_unknown_mod_upload_is_the_last_step(env):
+    client, core = env
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    jar = {"path": "C:\\Users\\steve\\AppData\\Roaming\\.minecraft\\mods\\mystery.jar", "name": "mystery.jar", "size": 4096,
+           "md5": "1" * 32, "sha1": "2" * 40, "sha512": "3" * 128, "zip_ok": True, "meta": {}, "entry_count": 4, "class_count": 2,
+           "entry_samples": [], "nested_jars": []}
+    specs = []
+
+    def mutate(result):
+        if result["kind"] == "mod_scan":
+            result["jars"] = [jar]
+        elif result["kind"] == "upload_files":
+            specs.append(result)
+
+    final, kinds = run_scan(agent, mutate)
+    assert final["type"] == "done"
+    assert kinds[-1] == "upload_files" and kinds.count("upload_files") == 1
+    assert specs[0]["files"] == [{"path": jar["path"], "status": "missing"}]
+    wait_analysis(core, pin)
+    d = client.get(f"/api/panel/pins/{pin}").json()
+    stage = next(s for s in d["stages"] if s["kind"] == "upload_files")
+    assert stage["title"] == "Uploaded mods"
+    assert [(f["severity"], f["title"]) for f in stage["report"]["findings"]] == [("info", "Mod file removed during the check")]

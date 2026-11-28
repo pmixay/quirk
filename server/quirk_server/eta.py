@@ -41,6 +41,8 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "dll_scan": 25.0,
     "file_check": 15.0,
     "stat_paths": 2.0,
+    # usually nothing or a few small jars; large unknown jars take longer
+    "upload_files": 8.0,
 }
 DEFAULT_WEIGHT = 3.0
 

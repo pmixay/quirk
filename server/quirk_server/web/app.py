@@ -22,12 +22,15 @@ from ..analysis.context import unpack_raw
 from ..config import Settings
 from ..db import Database
 from ..keys import load_or_create_identity, public_key_b64
+from ..modcheck.uploads import maybe_purge as maybe_purge_uploads
 from ..plan import PLAN, no_game_instance
 from ..ratelimit import RateLimiter
 from ..report import normalize_severity
 
 log = logging.getLogger("quirk.web")
 MAX_AGENT_BODY = 64 * 1024 * 1024
+#: Silence allowed while the agent uploads mods (see Core.sweep).
+UPLOAD_SILENCE_SECS = 300
 STATIC = resources.files("quirk_server.web") / "static"
 
 INTEGRITY_TITLES = {
@@ -93,8 +96,11 @@ class Core:
         for row in self.db.query("SELECT id FROM pins WHERE status IN ('created','downloaded') AND expires_at < ?", (now,)):
             self.db.execute("UPDATE pins SET status = 'expired' WHERE id = ?", (row["id"],))
             store.add_event(self.db, row["id"], "info", "PIN expired before the agent connected.")
-        for row in self.db.query("SELECT id, last_seen_at FROM pins WHERE status = 'in_progress' AND last_seen_at < ?",
-                                 (now - s.lost_after_secs,)):
+        # An upload holds the agent's session for the whole transfer (no
+        # heartbeats meanwhile), so it gets a longer silence allowance.
+        for row in self.db.query("SELECT id, last_seen_at FROM pins WHERE status = 'in_progress' AND last_seen_at < ? "
+                                 "AND (current_task IS NOT 'upload_files' OR last_seen_at < ?)",
+                                 (now - s.lost_after_secs, now - max(s.lost_after_secs, UPLOAD_SILENCE_SECS))):
             self.db.execute("UPDATE pins SET status = 'lost' WHERE id = ?", (row["id"],))
             store.add_event(self.db, row["id"], "error",
                             f"No contact from the agent for {now - row['last_seen_at']} s, it may have crashed or been closed. "
@@ -104,6 +110,7 @@ class Core:
             self.db.execute("UPDATE sessions SET closed = 1 WHERE pin_id = ?", (row["id"],))
             store.add_event(self.db, row["id"], "error", "Time limit reached: the scan did not finish in time (partial results are kept).")
             store.recompute_verdict(self.db, row["id"])
+        maybe_purge_uploads(self.db, s)
 
 
 # ---------------------------------------------------------------------------
@@ -384,7 +391,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "username": user.username, "is_admin": user.is_admin, "csrf": user.csrf,
             "pin_ttl_minutes": settings.pin_ttl_minutes, "scan_extension_minutes": settings.scan_extension_minutes,
-            "public_url": settings.public_url,
+            "public_url": settings.public_url, "modscan_max_mb": settings.modscan_max_file_mb,
         }
 
     @app.get("/api/panel/pins")
@@ -559,5 +566,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "time": time.time()}
 
+    from .modscan import register as register_mod_scanner
+
+    register_mod_scanner(app, core, User)
     return app
 

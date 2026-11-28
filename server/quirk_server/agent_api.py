@@ -358,6 +358,12 @@ class AgentService:
                     return self._close(c, sess, pin_id, P.FAILED, {"type": "abort", "reason": "Protocol violation."})
                 self._sanitize(kind, result)
                 self._check_result(pin, sess, kind, result, elapsed, server_ms, actx)
+                if kind == "upload_files":
+                    # stores the files, keeps only their metadata (all chunks merged)
+                    from .modcheck.uploads import ingest
+
+                    result = ingest(self.db, self.settings, pin_id, result, actx.stage_raw("upload_files"),
+                                    actx.stage_raw("mod_scan"))
                 c.execute(
                     "INSERT OR REPLACE INTO results (pin_id, task_id, kind, received_at, elapsed_ms, server_ms, raw) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -365,11 +371,13 @@ class AgentService:
                 )
             else:
                 error = str(msg.get("error", "unknown error"))[:2000]
-                c.execute(
-                    "INSERT OR REPLACE INTO results (pin_id, task_id, kind, received_at, elapsed_ms, server_ms, error) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (pin_id, task_id, kind, store.now(), elapsed, server_ms, error),
-                )
+                # a failed later upload chunk keeps what the earlier ones delivered
+                if not (kind == "upload_files" and actx.stage_raw("upload_files")):
+                    c.execute(
+                        "INSERT OR REPLACE INTO results (pin_id, task_id, kind, received_at, elapsed_ms, server_ms, error) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (pin_id, task_id, kind, store.now(), elapsed, server_ms, error),
+                    )
                 add_event(self.db, pin_id, "error", f"Task {kind} failed on the agent: {error}")
             if elapsed is not None and elapsed > server_ms + 5000:
                 integrity(self.db, pin_id, "warning", f"elapsed:{kind}",
@@ -381,6 +389,9 @@ class AgentService:
                 actx._cache.clear()
             submit.append((pin_id, kind))
             c.execute("UPDATE sessions SET task_id = NULL, task_kind = NULL WHERE id = ?", (sess["id"],))
+            step_idx = sess["plan_index"] - 1
+            if t == "result" and 0 <= step_idx < len(PLAN) and PLAN[step_idx].kind == kind and PLAN[step_idx].repeat:
+                c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (step_idx, sess["id"]))  # build it again
             return self._next_task(c, sess, pin_id, actx)
 
         if t == "log":
@@ -415,6 +426,9 @@ class AgentService:
                 add_event(self.db, pin_id, "error", f"Could not prepare task {step.kind}: {e}")
                 spec, error = None, str(e)
             if spec is None:
+                if step.repeat and c.execute("SELECT 1 FROM results WHERE pin_id = ? AND kind = ? AND task_id > 0",
+                                             (pin_id, step.kind)).fetchone():
+                    continue  # a repeated step that is done
                 rep = skipped_report(step.kind, error)
                 c.execute(
                     "INSERT OR REPLACE INTO results (pin_id, task_id, kind, received_at, error, analysis, analyzed_at) "

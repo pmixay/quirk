@@ -66,6 +66,24 @@ class Settings:
     #: Query the Modrinth API for mods that are not in the local hash databases.
     modrinth_enabled: bool = field(default_factory=lambda: _env_bool("MODRINTH", True))
     modrinth_api: str = field(default_factory=lambda: _env("MODRINTH_API", "https://api.modrinth.com/v2"))
+    #: Upload mods the server cannot identify by hash during a scan, for deep
+    #: analysis of their bytes (docs/mod-upload.md).
+    uploads_enabled: bool = field(default_factory=lambda: _env_bool("UPLOADS", True))
+    #: Largest jar a scan uploads, and the total per scan.
+    upload_max_file_mb: int = field(default_factory=lambda: _env_int("UPLOAD_MAX_FILE_MB", 32))
+    upload_max_scan_mb: int = field(default_factory=lambda: _env_int("UPLOAD_MAX_SCAN_MB", 256))
+    #: File data per upload task (several tasks when needed); clamped below the
+    #: agent message cap.
+    upload_max_task_mb: int = field(default_factory=lambda: _env_int("UPLOAD_MAX_TASK_MB", 32))
+    #: Uploaded bytes are deleted this many days after their last use (the
+    #: analysis results are kept).
+    upload_retention_days: int = field(default_factory=lambda: _env_int("UPLOAD_RETENTION_DAYS", 30))
+    #: Panel mod scanner: largest file a moderator can upload.
+    modscan_max_file_mb: int = field(default_factory=lambda: _env_int("MODSCAN_MAX_FILE_MB", 50))
+
+    @property
+    def uploads_dir(self) -> Path:
+        return self.data_dir / "uploads"
 
     @property
     def secure_cookies(self) -> bool:
