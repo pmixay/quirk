@@ -17,6 +17,7 @@ mod console;
 #[cfg(test)]
 mod e2e_tests;
 mod fswalk;
+mod pe;
 #[cfg(windows)]
 mod gui;
 mod progress;

@@ -401,7 +401,9 @@ mod imp {
             if ctx.cancelled() {
                 break;
             }
-            let mut pm = scan_process(pid, spec, matcher.as_ref(), api.as_ref(), ctx, i, n);
+            // processes the JVM probe already inspected are not searched for signatures again
+            let sigs = if spec.skip_signature_pids.contains(&pid) { None } else { matcher.as_ref() };
+            let mut pm = scan_process(pid, spec, sigs, api.as_ref(), ctx, i, n);
             pm.window_titles = titles.remove(&pid).unwrap_or_default();
             out.processes.push(pm);
         }

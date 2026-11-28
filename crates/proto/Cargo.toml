@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The agent's embed slot (MARKER). Off for the JVM probe so the marker
+# stays unique inside quirk.exe, which embeds the probe DLL.
+embed = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

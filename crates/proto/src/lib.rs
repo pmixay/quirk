@@ -10,6 +10,7 @@
 
 pub mod b64;
 pub mod crypto;
+#[cfg(feature = "embed")]
 pub mod embed;
 pub mod msg;
 pub mod pin;

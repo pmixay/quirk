@@ -5,6 +5,7 @@ pub mod dlls;
 pub mod eventlog;
 pub mod filecheck;
 pub mod files;
+pub mod jvm;
 pub mod memory;
 pub mod mods;
 pub mod prefetch;
@@ -42,6 +43,7 @@ pub fn run(spec: &TaskSpec, ctx: &TaskCtx) -> Result<TaskResult, String> {
         TaskSpec::RegistryRead(s) => TaskResult::RegistryRead(registry::collect(s, ctx)?),
         TaskSpec::ReadFiles(s) => TaskResult::ReadFiles(files::read_files(s, ctx)?),
         TaskSpec::StatPaths(s) => TaskResult::StatPaths(files::stat_paths(s, ctx)?),
+        TaskSpec::JvmProbe(s) => TaskResult::JvmProbe(jvm::collect(s, ctx)?),
     })
 }
 

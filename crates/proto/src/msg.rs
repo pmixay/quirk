@@ -178,6 +178,7 @@ pub enum TaskSpec {
     RegistryRead(RegistryReadSpec),
     ReadFiles(ReadFilesSpec),
     StatPaths(StatPathsSpec),
+    JvmProbe(JvmProbeSpec),
 }
 
 impl TaskSpec {
@@ -199,6 +200,7 @@ impl TaskSpec {
             TaskSpec::RegistryRead(_) => TaskKind::RegistryRead,
             TaskSpec::ReadFiles(_) => TaskKind::ReadFiles,
             TaskSpec::StatPaths(_) => TaskKind::StatPaths,
+            TaskSpec::JvmProbe(_) => TaskKind::JvmProbe,
         }
     }
 }
@@ -222,6 +224,7 @@ pub enum TaskKind {
     RegistryRead,
     ReadFiles,
     StatPaths,
+    JvmProbe,
 }
 
 impl TaskKind {
@@ -243,6 +246,7 @@ impl TaskKind {
             TaskKind::RegistryRead => "registry_read",
             TaskKind::ReadFiles => "read_files",
             TaskKind::StatPaths => "stat_paths",
+            TaskKind::JvmProbe => "jvm_probe",
         }
     }
 
@@ -264,6 +268,7 @@ impl TaskKind {
             "registry_read" => TaskKind::RegistryRead,
             "read_files" => TaskKind::ReadFiles,
             "stat_paths" => TaskKind::StatPaths,
+            "jvm_probe" => TaskKind::JvmProbe,
             _ => return None,
         })
     }
@@ -289,6 +294,7 @@ pub enum TaskResult {
     RegistryRead(RegistryReadResult),
     ReadFiles(ReadFilesResult),
     StatPaths(StatPathsResult),
+    JvmProbe(JvmProbeResult),
 }
 
 impl TaskResult {
@@ -310,6 +316,7 @@ impl TaskResult {
             TaskResult::RegistryRead(_) => TaskKind::RegistryRead,
             TaskResult::ReadFiles(_) => TaskKind::ReadFiles,
             TaskResult::StatPaths(_) => TaskKind::StatPaths,
+            TaskResult::JvmProbe(_) => TaskKind::JvmProbe,
         }
     }
 }
@@ -426,6 +433,11 @@ pub struct MemoryScanSpec {
     pub context_bytes: u32,
     pub chunk_bytes: u32,
     pub threads: u32,
+    /// Processes the JVM probe already inspected from inside: their memory
+    /// is not searched for signatures again (module, injection and window
+    /// checks still run).
+    #[serde(default)]
+    pub skip_signature_pids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -945,6 +957,51 @@ pub struct FileBlob {
     pub sha256: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// JVM probe (see `crate::probe`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JvmProbeSpec {
+    /// Java processes to inspect (64-bit HotSpot / OpenJ9).
+    pub pids: Vec<u32>,
+    pub request: crate::probe::ProbeRequest,
+    /// Per process: how long the probe may run before it is abandoned.
+    #[serde(default = "default_probe_timeout")]
+    pub timeout_ms: u32,
+}
+
+fn default_probe_timeout() -> u32 {
+    60_000
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JvmProbeResult {
+    /// The probe library is part of this agent build.
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub processes: Vec<JvmProbeProcess>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JvmProbeProcess {
+    pub pid: u32,
+    /// The library was loaded into the process.
+    #[serde(default)]
+    pub injected: bool,
+    /// File name the library was loaded under (random per scan), so the
+    /// memory checks can ignore it.
+    #[serde(default)]
+    pub module_name: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub report: Option<crate::probe::JvmProbeReport>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatPathsSpec {
     pub paths: Vec<String>,
@@ -1010,6 +1067,7 @@ mod tests {
             TaskKind::RegistryRead,
             TaskKind::ReadFiles,
             TaskKind::StatPaths,
+            TaskKind::JvmProbe,
         ] {
             assert_eq!(TaskKind::parse(k.as_str()), Some(k));
         }
