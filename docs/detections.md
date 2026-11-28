@@ -70,10 +70,33 @@ Signatures are sent per scan; hits come with a printable context. A hit inside a
 
 ## Mods
 
-See `server/quirk_server/modcheck/` and [modcheck-fp-analysis.md](modcheck-fp-analysis.md).
-Order: Fluddy hash DB (`hack` → detect, `normal` → clean, stop) → cached result → cheat package paths
-inside the jar → cheat names in metadata / file name → rename and spoof heuristics → Modrinth lookup →
-unknown.
+Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by hash; per jar:
+
+1. moderator override by hash (`clean` / `cheat`) wins;
+2. Fluddy hash DB (MD5): `hack` → **detect**; `normal` → the jar is finished as **clean**
+   (policy facts such as "this is Freecam" stay visible as info only);
+3. Modrinth (SHA-512, cached; "not found" expires after 7 days): a published file downgrades
+   name-based hits one level and skips file-name heuristics; network errors make a jar "unverified",
+   never suspicious;
+4. content rules (cached per hash + ruleset version + reported contents), popular-mod spoof check,
+   then per-path checks (never cached).
+
+| Check | Level |
+|---|---|
+| Hash DB `hack`; moderator "cheat" override | detect |
+| Cheat package path inside the jar (LiquidBounce, Meteor, Wurst, BleachHack, …, also shaded) | detect |
+| Distinctive cheat brand in an entry folder (`ru/nursultan/…`) or in the jar's own mod id / name / main class | detect |
+| Weaker cheat-name hits (file name, generic brand words); ≥ 3 cheat-module class names (KillAura…) outside server plugins | warning |
+| Claims a popular mod (Sodium, Iris, Fabric API…) but the exact file is unknown and its code is missing | warning |
+| File named like a popular mod but containing another one; jar that is not a valid zip | warning |
+| Banned-utility mods (Freecam, X-Ray, Baritone, inventory tweaks… — server policy) | warning (info when hash-DB clean) |
+| Jar cap reached (filler jars could hide a cheat) | warning |
+| Fork of a popular mod with its code present; file name unrelated to metadata; `.jar.jar`; embedded jar outside `META-INF/jars`; Xaero's Minimap ≥ 25.3.0 | info |
+| Unknown to hash DB and Modrinth / unverified | info (table with how many scans saw the file) |
+
+Fabric/Forge jar-in-jar (`META-INF/jars`, `META-INF/jarjar`) is normal and never flagged; versioned file
+names (`sodium-fabric-0.5.8+mc1.20.1.jar` vs "Sodium") are not "renamed". The false-positive review of
+the name list and heuristics is in [modcheck-fp-analysis.md](modcheck-fp-analysis.md).
 
 ## Prefetch
 

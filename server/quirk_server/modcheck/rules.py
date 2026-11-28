@@ -229,7 +229,10 @@ HEURISTIC_LEVELS: dict[str, str] = {
     "module_names": WARNING,  # >= MODULE_MIN_DISTINCT cheat-module class names
     "module_names_plugin": INFO,  # same inside a server plugin (anti-cheat)
     "no_metadata": INFO,  # classes but no mod metadata (table note only)
-    "xaero": WARNING,
+    # Info, not warning: current Xaero's Minimap releases are all >= 25.3, so a
+    # warning would make every up-to-date player "suspicious". Moderators of
+    # servers that restrict it still see it in the findings and tables.
+    "xaero": INFO,
     "truncated": WARNING,  # jar cap reached: could hide jars
 }
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ..db import Database
@@ -185,8 +185,8 @@ class CacheUpdate:
 @dataclass(slots=True)
 class SeenInfo:
     first_seen: int
+    #: Number of distinct scans (pins) this exact file was seen in.
     seen_count: int
-    new_sighting: bool = field(default=False)
 
 
 _UPSERT = """

@@ -192,6 +192,9 @@ fn inspect_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, info: &mut
     info.entry_count = zip.len() as u32;
     let max_samples = spec.max_entry_samples as usize;
     let mut names: Vec<String> = Vec::new();
+    // Matches per hint, so one noisy hint (hundreds of xaero classes) can't
+    // push an injected cheat package out of the sample.
+    let mut per_hint: Vec<Vec<String>> = vec![Vec::new(); hints.len()];
     for i in 0..zip.len() {
         let Ok(e) = zip.by_index_raw(i) else { continue };
         let name = e.name().to_string();
@@ -204,14 +207,39 @@ fn inspect_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, info: &mut
         if lower.ends_with(".jar") && size >= spec.nested_jar_min_size && info.nested_jars.len() < MAX_NESTED {
             info.nested_jars.push(NestedJar { name: name.clone(), size });
         }
-        if info.entry_samples.len() < max_samples && hints.iter().any(|h| lower.contains(h.as_str())) {
-            info.entry_samples.push(name.clone());
+        if let Some(h) = hints.iter().position(|h| lower.contains(h.as_str())) {
+            if per_hint[h].len() < max_samples {
+                per_hint[h].push(name.clone());
+            }
         }
         if is_meta_candidate(&lower) {
             names.push(name);
         }
     }
+    info.entry_samples = round_robin(per_hint, max_samples);
     info.meta = read_metadata(zip, &names);
+}
+
+/// Takes one match per hint in turn until `max` samples are collected.
+fn round_robin(per_hint: Vec<Vec<String>>, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut iters: Vec<_> = per_hint.into_iter().map(|v| v.into_iter()).collect();
+    while out.len() < max {
+        let mut progressed = false;
+        for it in iters.iter_mut() {
+            if out.len() >= max {
+                break;
+            }
+            if let Some(n) = it.next() {
+                out.push(n);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
 }
 
 fn is_meta_candidate(lower: &str) -> bool {
@@ -506,6 +534,15 @@ fn run_with_timeout(exe: &Path, args: &[&str], file: &Path, timeout: Duration) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn samples_are_fair_across_hints() {
+        let noisy: Vec<String> = (0..100).map(|i| format!("xaero/C{i}.class")).collect();
+        let cheat = vec!["net/wurstclient/WurstClient.class".to_string()];
+        let out = super::round_robin(vec![noisy, cheat], 8);
+        assert_eq!(out.len(), 8);
+        assert!(out.contains(&"net/wurstclient/WurstClient.class".to_string()));
+    }
+
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;

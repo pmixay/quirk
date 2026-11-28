@@ -30,7 +30,9 @@ pub fn expand_env(input: &str) -> Option<String> {
 
 fn split_segments(path: &str) -> (String, Vec<String>) {
     // Keep a leading drive / UNC / root prefix intact.
-    let norm = if cfg!(windows) { path.replace('/', "\\") } else { path.to_string() };
+    // Server specs use Windows separators; dev/test builds on other OSes
+    // translate them so the portable collectors can be exercised end to end.
+    let norm = if cfg!(windows) { path.replace('/', "\\") } else { path.replace('\\', "/") };
     let sep = if cfg!(windows) { '\\' } else { '/' };
     let mut prefix = String::new();
     let mut body = norm.as_str();

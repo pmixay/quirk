@@ -3,10 +3,11 @@
 Order of checks per jar (identical files are grouped by content hash):
 
 1. moderator override (``modcheck_overrides``): ``clean`` stops, ``cheat`` detects;
-2. Fluddy hash DB by MD5: ``hack`` detects; ``normal`` is clean and no
-   further cheat checks run (only *policy* rules: banned-utility identity and
-   the Xaero's Minimap version rule, because the DB lists e.g. Freecam and
-   Xaero's Minimap as ``normal``);
+2. Fluddy hash DB by MD5: ``hack`` detects; ``normal`` finishes the jar as
+   clean — no further checks can raise it. Policy facts (banned-utility
+   identity, Xaero's Minimap version; the DB lists e.g. Freecam as
+   ``normal``) are kept as *info* so moderators of servers that ban those
+   mods still see them without the scan becoming suspicious;
 3. Modrinth by SHA-512 (SHA-1 when that is all there is), cached; ``found``
    means a published file: cheat-*name* hits are downgraded one level and
    path heuristics are skipped; errors make the jar "unverified", never
@@ -366,7 +367,9 @@ def _sort_signals(signals: list[Signal]) -> list[Signal]:
 # ---------------------------------------------------------------------------
 
 
-def name_signals(text: str | None, field_name: str) -> list[Signal]:
+def name_signals(text: str | None, field_name: str, label: str | None = None) -> list[Signal]:
+    """Red-name hits in ``text`` as signals; ``field_name`` selects the level
+    from :data:`rules.NAME_LEVELS`, ``label`` overrides how the field is named."""
     out: list[Signal] = []
     if not text:
         return out
@@ -374,20 +377,39 @@ def name_signals(text: str | None, field_name: str) -> list[Signal]:
         level = rules.name_level(hit.category, hit.strength, field_name)
         if level is None:
             continue
-        out.append(_name_signal(hit, level, field_name, text))
+        out.append(_name_signal(hit, level, field_name, text, label))
     return out
 
 
-def _name_signal(hit: NameHit, level: str, field_name: str, text: str) -> Signal:
-    where = FIELD_LABELS.get(field_name, field_name)
+_NAME_TITLE_PREFIX = {
+    DETECT: "Cheat client mod: ",
+    WARNING: "Possible cheat client: ",
+    INFO: "Name resembles cheat client: ",
+}
+
+
+def _as_info(s: Signal) -> Signal:
+    """Hash-DB-clean jars are finished as clean: policy facts stay visible as info."""
+    if s.level == INFO:
+        return s
+    return Signal(s.family, INFO, s.title, s.reason + " (file is verified clean by the hash DB)", s.subject, s.name_based, s.finding)
+
+
+def _downgraded(s: Signal, note: str) -> Signal:
+    level = rules.downgrade(s.level)
+    title = s.title
+    for prefix in _NAME_TITLE_PREFIX.values():
+        if title.startswith(prefix):
+            title = _NAME_TITLE_PREFIX[level] + title[len(prefix) :]
+            break
+    return Signal(s.family, level, title, s.reason + note, s.subject, s.name_based, s.finding)
+
+
+def _name_signal(hit: NameHit, level: str, field_name: str, text: str, label: str | None = None) -> Signal:
+    where = label or FIELD_LABELS.get(field_name, field_name)
     reason = f"{where} '{_short(text, 80)}' matches '{hit.entry}' ({hit.strength} name)"
     if hit.category == CHEAT_CLIENT:
-        title = {
-            DETECT: f"Cheat client mod: {hit.display}",
-            WARNING: f"Possible cheat client: {hit.display}",
-            INFO: f"Name resembles cheat client: {hit.display}",
-        }[level]
-        return Signal("name", level, title, reason, hit.display, name_based=True)
+        return Signal("name", level, _NAME_TITLE_PREFIX[level] + hit.display, reason, hit.display, name_based=True)
     title = f"Banned utility: {hit.display}" if level != INFO else f"Restricted on some servers: {hit.display}"
     return Signal("policy", level, title, reason, hit.display)
 
@@ -868,14 +890,12 @@ class ModChecker:
             return _sort_signals(_dedupe([head, *g.content]))
         if g.hashdb == NORMAL:
             g.verified_by = "hash DB"
-            return _sort_signals([s for s in g.content if s.family == "policy"])
+            return _sort_signals([_as_info(s) for s in g.content if s.family == "policy"])
         sigs = list(g.content)
         if g.modrinth_status == FOUND:
             g.verified_by = "Modrinth"
             sigs = [
-                Signal(s.family, rules.downgrade(s.level), s.title.replace("Cheat client mod", "Name resembles cheat client"),
-                       s.reason + " (but Modrinth publishes this exact file)", s.subject, s.name_based, s.finding)
-                if s.name_based else s
+                _downgraded(s, " (but Modrinth publishes this exact file)") if s.name_based else s
                 for s in sigs
             ]
             if g.modrinth is not None:
@@ -987,7 +1007,8 @@ class ModChecker:
         for res in results:
             by_group.setdefault(res.group.gkey, []).append(res)
 
-        info_by_family: dict[str, list[str]] = {}
+        # family -> jar name -> reasons (one aggregated info finding per family)
+        info_by_family: dict[str, dict[str, list[str]]] = {}
         for g in glist:
             members = by_group.get(g.gkey, [])
             if not members:
@@ -1009,18 +1030,21 @@ class ModChecker:
                 add(WARNING, fam_sigs[0].title, "\n".join([*reasons, loc]), fam)
             for s in sigs:
                 if s.level == INFO and s.finding and s.family not in families_with_warning:
-                    info_by_family.setdefault(s.family, []).append(f"{first.name}: {s.reason}")
+                    per_jar = info_by_family.setdefault(s.family, {}).setdefault(first.name, [])
+                    if s.reason not in per_jar:
+                        per_jar.append(s.reason)
 
         for fam in sorted(info_by_family, key=_family_rank):
-            lines = list(dict.fromkeys(info_by_family[fam]))
+            per_jar = info_by_family[fam]
+            lines = [f"{name}: {'; '.join(reasons)}" for name, reasons in per_jar.items()]
             more = f"\n… and {len(lines) - 10} more (see tables)" if len(lines) > 10 else ""
-            add(INFO, f"{INFO_TITLES.get(fam, fam)} ({len(lines)})", "\n".join(f"- {_short(x, 200)}" for x in lines[:10]) + more, fam)
+            add(INFO, f"{INFO_TITLES.get(fam, fam)} ({len(lines)})", "\n".join(f"- {_short(x, 240)}" for x in lines[:10]) + more, fam)
 
         # folders named like cheat clients (Desktop\Nursultan\...)
         folders: dict[str, tuple[str, list[str]]] = {}
         for res in results:
             parent = _parent(res.jar.path)
-            if not parent or parent.lower() in FOLDER_IGNORE:
+            if not parent or parent.lower() in FOLDER_IGNORE or parent.lower() == file_stem(res.jar.name).lower():
                 continue
             for hit in match_names(parent):
                 if hit.category == CHEAT_CLIENT and hit.strength == STRONG:
@@ -1085,8 +1109,8 @@ class ModChecker:
 
         self._tables(rep, raw, results, seen, policy_jars, archive_sigs)
 
-    @staticmethod
-    def _location(g: _Group, members: list[_JarResult]) -> str:
+    @classmethod
+    def _location(cls, g: _Group, members: list[_JarResult]) -> str:
         r = g.rep
         paths = [m.jar.path for m in members]
         lines = [f"File: {r.name} ({_human_size(r.size)})"]
@@ -1096,6 +1120,7 @@ class ModChecker:
         meta = r.meta
         if meta.get("mod_id") or meta.get("name"):
             lines.append(f"Mod: {meta.get('name') or ''} ({meta.get('mod_id') or '?'}) {meta.get('version') or ''}".rstrip())
+        lines.append(f"Verification: {cls._verification_text(g)}")
         if r.md5:
             lines.append(f"MD5: {r.md5}")
         if r.sha512:
@@ -1110,7 +1135,7 @@ class ModChecker:
                 continue
             path = _str(a.get("path"), 1000) or ""
             inner = [n for n in a.get("jars_inside") or [] if isinstance(n, dict) and isinstance(n.get("name"), str)]
-            sigs = name_signals(file_stem(_basename(path)), "archive") if path else []
+            sigs = name_signals(file_stem(_basename(path)), "archive", "archive name") if path else []
             for n in inner:
                 sigs += name_signals(file_stem(_basename(n["name"])), "archive")
             out.append((a, inner, _sort_signals(_dedupe(sigs))))
@@ -1261,6 +1286,25 @@ class ModChecker:
 
         rep.table("Scanned directories", ["Directory"], [[str(d)] for d in raw.get("scanned_dirs") or []])
         rep.table("Agent errors", ["Error"], [[str(e)] for e in raw.get("errors") or [] if e])
+
+    @staticmethod
+    def _verification_text(g: _Group) -> str:
+        if g.override is not None:
+            return f"marked {g.override.verdict} by a moderator"
+        if g.hashdb == NORMAL:
+            return "exact file verified as a genuine, non-hack jar by the hash DB"
+        if g.hashdb == HACK:
+            return "exact file listed as a hack in the hash DB"
+        if g.modrinth_status == FOUND and g.modrinth is not None:
+            return f"exact file published on Modrinth ({g.modrinth.label})"
+        return {
+            NOT_FOUND: "exact file unknown to the hash DB and Modrinth",
+            "error": "not verified (Modrinth lookup failed)",
+            "offline": "not verified (Modrinth not queried: offline)",
+            "disabled": "not verified (Modrinth lookups disabled)",
+            "no_hash": "not verified (no hash: unreadable or over the size cap)",
+            "skipped": "game client jar (not looked up)",
+        }.get(g.modrinth_status or "", "not verified")
 
     @staticmethod
     def _verified_label(g: _Group) -> str:
