@@ -54,28 +54,29 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         exe_part = pf_exe_part(fname)
         header = (f.get("exe_name") or "").strip()
         last = max(f.get("last_runs_unix") or [0]) or f.get("modified_unix")
-        reasons: list[tuple[str, str]] = []
+        reasons: list[tuple[str, str, str]] = []
         if header and exe_part:
             h, n = header.upper(), exe_part.upper()
             if not (h == n or (len(h) >= 29 and n.startswith(h)) or (len(n) >= 29 and h.startswith(n))):
-                reasons.append(("detect", f"renamed prefetch file: header says {header!r} (Windows never renames these)"))
+                reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname} — Windows never renames prefetch files"))
         exe_name = header or exe_part
         cls = extension_class(exe_name)
         if cls == "data":
-            reasons.append(("detect", f"program disguised as a {extension(exe_name)} file was run"))
+            reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name} — {fname}"))
         elif cls == "unusual":
-            reasons.append(("warning", f"program with an unusual extension was run ({extension(exe_name)})"))
+            reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name} — {fname}"))
         if has_invisible_chars(fname):
-            reasons.append(("detect", "invisible characters in the program name"))
+            reasons.append(("detect", "Invisible characters in a program name", fname))
         for hit in match_exec_name(exe_name):
             if hit.severity == "detect":
                 recent = last and last >= a.t0 - 14 * DAY
                 during = last and last >= a.t0
                 sev = "detect" if during else ("detect" if recent else "warning")
                 when = f"last run {fmt_ts(last)} UTC" if last else "run time unknown"
-                reasons.append((sev, f"{hit.label} executable ({when})"))
+                title = f"{hit.label} was run" + (" during the check" if during else "" if recent else " (more than 14 days ago)")
+                reasons.append((sev, title, f"{exe_name} — {when} — {fname}"))
             else:
-                reasons.append(("info", f"generic name {hit.token!r}"))
+                reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name} — {fname}"))
 
         if _JAVA_PF.match(fname):
             for ref in f.get("references") or []:
@@ -97,9 +98,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 if note:
                     java_refs.append([fname, path, note])
 
-        for sev, why in reasons:
+        for sev, title, why in reasons:
             if sev != "info":
-                rep.add(sev, f"Prefetch: {exe_name}", f"{why} — {fname}", "execution")
+                rep.add(sev, title, why, "execution")
         if reasons:
             flagged.append([fname, header, fmt_ts(last), f.get("run_count"), "; ".join(r[1] for r in reasons)])
 

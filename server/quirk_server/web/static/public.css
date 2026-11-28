@@ -1,0 +1,93 @@
+:root {
+    --bg: #131313;
+    --line: rgba(255, 255, 255, 0.045);
+    --card: rgba(255, 255, 255, 0.025);
+    --card-border: rgba(255, 255, 255, 0.16);
+    --text: #f4f4f4;
+    --text-2: #a7a7a7;
+    --text-3: #6f6f6f;
+    --ok: #4ade80;
+    --bad: #f87171;
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+    --sans: "Montserrat", "Segoe UI Variable Display", "Segoe UI", -apple-system, system-ui, sans-serif;
+    color-scheme: dark;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--bg); }
+body {
+    min-height: 100vh; display: flex; flex-direction: column; color: var(--text); font: 15px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    background-image:
+        linear-gradient(var(--line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 169px 169px;
+    background-position: -12px 22px;
+}
+a { color: var(--text); }
+.hidden { display: none !important; }
+.dim { color: var(--text-3); }
+
+/* logo */
+.logo { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
+.logo .mark { width: 54px; height: 54px; }
+.logo span { font: 500 25px/1 var(--mono); letter-spacing: .06em; }
+.logo.small .mark { width: 34px; height: 34px; }
+.logo.small span { font-size: 16px; }
+.top { padding: 18px 48px; background: linear-gradient(var(--bg) 60%, transparent); }
+.bottom { display: flex; justify-content: center; padding: 22px 16px 26px; background: linear-gradient(transparent, var(--bg) 40%); }
+
+/* content */
+.center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 16px; }
+h1 { font: 700 40px/1.15 var(--sans); letter-spacing: -.01em; margin-bottom: 38px; text-align: center; }
+.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 410px)); gap: 46px; width: 100%; justify-content: center; }
+.os-card {
+    border: 1px solid var(--card-border); border-radius: 10px; padding: 66px 42px 52px;
+    background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012));
+    display: flex; flex-direction: column; align-items: center; min-width: 0;
+}
+.os-card h2 { display: flex; align-items: center; gap: 12px; font: 700 31px/1 var(--sans); margin-bottom: 30px; }
+.os-icon { width: 40px; height: 40px; flex: none; }
+.os-card.disabled { opacity: .55; }
+
+.code { position: relative; width: 100%; max-width: 300px; }
+.code input {
+    width: 100%; height: 50px; border: 0; border-radius: 3px; background: #fff; color: #161616;
+    font: 600 17px var(--mono); letter-spacing: .32em; text-transform: uppercase; text-align: center;
+    padding: 0 46px 0 calc(16px + .32em); outline: none;
+}
+.code input::placeholder { color: #6b6b6b; font-weight: 400; font-size: 16px; letter-spacing: .06em; text-transform: none; }
+.code input:focus { box-shadow: 0 0 0 3px rgba(255,255,255,.22); }
+.code input:disabled { background: #d9d9d9; cursor: not-allowed; }
+.code button {
+    position: absolute; right: 6px; top: 7px; width: 36px; height: 36px; border: 0; border-radius: 3px;
+    background: transparent; color: #161616; cursor: pointer; display: grid; place-items: center;
+}
+.code button svg { width: 16px; height: 16px; }
+.code button:hover:not(:disabled) { background: #ececec; }
+.code button:disabled { cursor: not-allowed; opacity: .6; }
+
+.msg { min-height: 22px; margin-top: 14px; font-size: 13px; text-align: center; color: var(--text-2); }
+.msg.error { color: var(--bad); }
+.msg.ok { color: var(--ok); }
+
+.after { margin-top: 34px; max-width: 520px; padding: 18px 22px; border: 1px solid var(--card-border); border-radius: 10px;
+         background: rgba(19,19,19,.85); color: var(--text-2); font-size: 14px; }
+.after b { color: var(--text); font-family: var(--mono); }
+.after ol { margin: 8px 0 8px 20px; }
+.after p + p { margin-top: 6px; }
+
+@media (max-width: 1240px) {
+    .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+    .os-card { padding: 44px 22px 36px; }
+    .os-card h2 { font-size: 26px; }
+}
+@media (max-width: 860px) {
+    .top { padding: 14px 16px; }
+    .logo .mark { width: 40px; height: 40px; }
+    .logo span { font-size: 20px; }
+    h1 { font-size: 30px; margin-bottom: 24px; }
+    .cards { grid-template-columns: minmax(0, 420px); }
+    #winCard { order: -1; }
+    .os-card { padding: 34px 20px 28px; }
+}

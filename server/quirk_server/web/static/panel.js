@@ -66,8 +66,7 @@
     function statusBadge(p) { return h("span", { class: "badge " + (STATUS_CLASS[p.status] || "b-gray"), text: p.status_label }); }
     function verdictBadge(p) {
         if (!p.verdict) return h("span", { class: "dim", text: "—" });
-        return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-gray"), title: p.mod_verdict ? "Set by a moderator" : "Automatic verdict (score " + p.score + ")" },
-            p.verdict_label, p.mod_verdict ? " ✎" : "");
+        return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-gray"), title: "Score " + p.score, text: p.verdict_label });
     }
 
     // ------------------------------------------------------------ findings
@@ -77,13 +76,9 @@
         const icon = h("span", { class: "ico tip", "data-tip": TIP[f.severity], text: ICON[f.severity] || "i" });
         return h("div", { class: "finding " + f.severity },
             icon,
-            h("div", null,
-                h("div", { class: "name" }, f.title, f.severity === "detect" ? h("span", { class: "tag", text: "DETECT" }) : null),
+            h("div", { class: "minw0" },
+                h("div", { class: "name" }, f.title, f.source ? h("span", { class: "src", text: f.source }) : null),
                 f.detail ? h("div", { class: "why", text: f.detail }) : null));
-    }
-    function findingsEl(list) {
-        if (!list || !list.length) return null;
-        return h("div", { class: "findings" }, list.map(findingEl));
     }
 
     function keyed(details, key, defaultOpen) {
@@ -112,16 +107,12 @@
         stopTimer();
         S.lastHash = "";
         const note = h("input", { class: "w-full", placeholder: "Player name / note (optional)", maxlength: "200" });
-        const ttl = h("select", { class: "w-full" });
-        [15, 30, 60, 180, 720, 1440].filter(function (m) { return m <= S.me.pin_ttl_max_minutes; }).forEach(function (m) {
-            ttl.appendChild(h("option", { value: m, text: m < 60 ? m + " minutes" : (m / 60) + (m === 60 ? " hour" : " hours"), selected: m === S.me.pin_ttl_minutes }));
-        });
         const result = h("div");
         const createBtn = h("button", { class: "btn btn-primary w-full", text: "Create PIN" });
         createBtn.addEventListener("click", async function () {
             createBtn.disabled = true;
             try {
-                const r = await api("POST", "/api/panel/pins", { note: note.value, ttl_minutes: parseInt(ttl.value, 10) });
+                const r = await api("POST", "/api/panel/pins", { note: note.value });
                 note.value = "";
                 result.replaceChildren(h("div", { class: "new-pin" },
                     h("div", { class: "small muted", text: "New PIN — give it to the player" }),
@@ -152,9 +143,9 @@
             h("div", null,
                 h("div", { class: "card" },
                     h("h2", { text: "New check" }),
-                    h("p", { class: "small muted", text: "Create a PIN, give it to the player. They enter it on " + S.me.public_url + " to download the scanner." }),
+                    h("p", { class: "small muted", text: "Create a PIN and give it to the player. They enter it on " + S.me.public_url +
+                        " to download the scanner. A PIN is valid " + S.me.pin_ttl_minutes + " minutes, +" + S.me.scan_extension_minutes + " minutes once the scan starts." }),
                     h("div", { class: "field" }, h("label", { text: "Note" }), note),
-                    h("div", { class: "field" }, h("label", { text: "PIN valid for" }), ttl),
                     createBtn, result),
                 h("div", { class: "card small muted" }, h("div", null, "Agent binary: ", h("span", { class: "mono", text: S.me.agent })))),
             h("div", { class: "card" },
@@ -181,8 +172,8 @@
                     h("td", null, statusBadge(p)),
                     h("td", null, verdictBadge(p)),
                     h("td", { class: "small", text: p.username ? p.username + "@" + (p.hostname || "") : "" }),
-                    h("td", { class: "small dim", text: ago(p.created_at, data.now) + (p.created_by ? " · " + p.created_by : "") }),
-                    h("td", null, extra));
+                    h("td", { class: "small dim nowrap", text: ago(p.created_at, data.now) + (p.created_by ? " · " + p.created_by : "") }),
+                    h("td", { class: "nowrap" }, extra));
             }));
             if (!data.pins.length) S.listEls.tbody.replaceChildren(h("tr", null, h("td", { colspan: "7", class: "dim", text: "No checks yet." })));
         } catch (e) { toast(e.message); }
@@ -228,7 +219,7 @@
 
         const head = h("div", { class: "card" },
             h("div", { class: "detail-head" },
-                h("div", null,
+                h("div", { class: "minw0" },
                     h("a", { href: "#/", class: "small", text: "← All checks" }),
                     h("div", { class: "row" }, h("span", { class: "detail-pin", text: d.pin }), statusBadge(d), verdictBadge(d),
                         d.verdict ? h("span", { class: "small dim", text: "score " + d.score }) : null),
@@ -236,11 +227,12 @@
                 actions));
 
         let progress = null;
+        const deadline = d.expires_at ? " · time left " + ago(d.expires_at, d.now).replace("in ", "") : "";
         if (d.status === "in_progress" || d.status === "lost") {
             const bar = h("i"); bar.style.width = d.progress_pct + "%";
             progress = h("div", { class: "card" },
                 h("div", { class: "card-head" }, h("h3", { text: d.status === "lost" ? "Connection lost — showing partial results" : "Scan in progress" }),
-                    h("span", { class: "small dim", id: "lastContact", text: d.last_seen_at ? "last contact " + ago(d.last_seen_at, d.now) : "" })),
+                    h("span", { class: "small dim", id: "lastContact", text: (d.last_seen_at ? "last contact " + ago(d.last_seen_at, d.now) : "") + deadline })),
                 h("div", { class: "bar" }, bar),
                 h("div", { class: "small muted", text: d.progress_pct + "% — " + (d.progress_msg || "") }));
         } else if (d.status === "created" || d.status === "downloaded") {
@@ -254,54 +246,55 @@
          ["Downloaded", fmt(d.downloaded_at)], ["Started", fmt(d.activated_at)], ["Finished", fmt(d.finished_at)]].forEach(function (p) {
             kv.appendChild(h("dt", { text: p[0] })); kv.appendChild(h("dd", { text: p[1] }));
         });
+        const overview = h("div", { class: "card" }, h("h3", { text: "Overview" }), kv);
 
-        const sel = h("select", null, [["", "Automatic"], ["clean", "Clean"], ["suspicious", "Suspicious"], ["cheater", "Cheater"]].map(function (o) {
-            return h("option", { value: o[0], text: o[1], selected: (d.mod_verdict || "") === o[0] });
-        }));
-        const noteIn = h("textarea", { class: "w-full", rows: "2", placeholder: "Reason / note" }); noteIn.value = d.mod_note || "";
-        const verdictCard = h("div", { class: "card" },
-            h("h3", { text: "Moderator verdict" }),
-            h("p", { class: "small muted", text: "Automatic: " + (d.auto_verdict ? d.auto_verdict : "—") + " (score " + d.score + "). A manual verdict overrides it." +
-                (d.mod_verdict_by ? " Last set by " + d.mod_verdict_by + " " + ago(d.mod_verdict_at, d.now) + "." : "") }),
-            h("div", { class: "field" }, sel), h("div", { class: "field" }, noteIn),
-            h("button", { class: "btn btn-sm btn-primary", text: "Save verdict", onclick: async function () {
-                try { await api("POST", "/api/panel/pins/" + d.pin + "/verdict", { verdict: sel.value || null, note: noteIn.value }); toast("Saved"); S.lastHash = ""; renderDetail(d.pin); } catch (e) { toast(e.message); }
-            } }));
+        return h("div", { class: "stack" }, head, progress, h("div", { class: "detail-grid" },
+            h("div", { class: "stack" }, overview, timelineView(d)),
+            findingsSwitcher(d)));
+    }
 
-        const overview = h("div", { class: "grid-2" },
-            h("div", null,
-                h("div", { class: "card" }, h("h3", { text: "Overview" }),
-                    h("div", { class: "counts" },
-                        h("div", { class: "count" }, h("b", { text: d.counts.detect }), "detections"),
-                        h("div", { class: "count" }, h("b", { text: d.counts.warning }), "warnings"),
-                        h("div", { class: "count" }, h("b", { text: d.counts.info }), "info")),
-                    kv),
-                verdictCard),
-            h("div", null,
-                h("div", { class: "card" }, h("h3", { text: "Agent integrity" }),
-                    d.integrity.length ? findingsEl(d.integrity) : h("p", { class: "small muted", text: "No integrity problems recorded." })),
-                stagesView(d)));
+    // All findings of the scan (every stage + agent integrity), by level.
+    function allFindings(d) {
+        const out = [];
+        d.integrity.forEach(function (f) { out.push(Object.assign({ source: "Agent integrity" }, f)); });
+        d.stages.forEach(function (s) {
+            ((s.report && s.report.findings) || []).forEach(function (f) { out.push(Object.assign({ source: s.title }, f)); });
+        });
+        return out;
+    }
 
-        const tl = h("div", { class: "timeline" }, d.events.map(function (e) {
-            return h("div", { class: "ev " + (e.level === "error" ? "error" : "") }, h("span", { class: "dim", text: fmt(e.ts) }), h("span", { text: e.message }));
-        }));
-        const timeline = keyed(h("details", { class: "stage" }, h("summary", null, h("span", { class: "title", text: "Timeline (" + d.events.length + ")" })), h("div", { class: "body" }, tl)), "timeline", false);
+    const TABS = [["detect", "Detects"], ["warning", "Warnings"], ["info", "Info"], ["details", "Details"]];
 
-        return h("div", { class: "stack" }, head, progress, overview, timeline);
+    function findingsSwitcher(d) {
+        const all = allFindings(d);
+        const count = { detect: 0, warning: 0, info: 0 };
+        all.forEach(function (f) { count[f.severity] += 1; });
+        if (!S.tab) S.tab = count.detect ? "detect" : count.warning ? "warning" : "info";
+        const body = h("div");
+        const tabs = h("div", { class: "seg" });
+        function show(tab) {
+            S.tab = tab;
+            tabs.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+            if (tab === "details") { body.replaceChildren(detailsView(d)); return; }
+            const list = all.filter(function (f) { return f.severity === tab; });
+            body.replaceChildren(list.length ? h("div", { class: "findings" }, list.map(findingEl))
+                : h("p", { class: "empty", text: tab === "detect" ? "No detections." : tab === "warning" ? "No warnings." : "Nothing to show." }));
+        }
+        TABS.forEach(function (t) {
+            const b = h("button", { class: "seg-btn " + t[0], "data-tab": t[0], onclick: function () { show(t[0]); } },
+                t[1], t[0] !== "details" ? h("span", { class: "n", text: count[t[0]] }) : null);
+            tabs.appendChild(b);
+        });
+        show(S.tab);
+        return h("div", { class: "card minw0" }, tabs, body);
     }
 
     const STATE_BADGE = { pending: ["b-gray", "pending"], running: ["b-blue b-live", "running"], analyzing: ["b-blue", "analyzing"], done: null, error: ["b-red", "error"] };
 
-    function stagesView(d) {
+    // Raw context per check: summary cards and tables, no findings/counters.
+    function detailsView(d) {
         return h("div", null, d.stages.map(function (s) {
             const rep = s.report;
-            const counts = { detect: 0, warning: 0, info: 0 };
-            (rep && rep.findings || []).forEach(function (f) { counts[f.severity] += 1; });
-            const chips = [];
-            if (STATE_BADGE[s.state]) chips.push(h("span", { class: "badge " + STATE_BADGE[s.state][0], text: STATE_BADGE[s.state][1] }));
-            if (counts.detect) chips.push(h("span", { class: "badge b-red", text: counts.detect + " detect" }));
-            if (counts.warning) chips.push(h("span", { class: "badge b-amber", text: counts.warning + " warning" }));
-            if (counts.info) chips.push(h("span", { class: "badge b-gray", text: counts.info + " info" }));
             const body = h("div", { class: "body" });
             if (!rep) {
                 body.appendChild(h("p", { class: "small muted", text: s.state === "pending" ? "Not run yet." : s.state === "running" ? "Running on the player's PC…" : "Analyzing…" }));
@@ -310,15 +303,35 @@
                 if (rep.summary && rep.summary.length) body.appendChild(h("div", { class: "stats" }, rep.summary.map(function (kv) {
                     return h("div", { class: "stat" }, h("div", { class: "v", text: String(kv[1]) }), h("div", { class: "l", text: kv[0] }));
                 })));
-                add(body, findingsEl(rep.findings));
-                (rep.tables || []).forEach(function (t, i) { body.appendChild(tableEl(t, s.kind + ":t:" + t.title)); });
+                (rep.tables || []).forEach(function (t) { body.appendChild(tableEl(t, s.kind + ":t:" + t.title)); });
+                if (!rep.error && !(rep.summary || []).length && !(rep.tables || []).length) body.appendChild(h("p", { class: "small muted", text: "No data." }));
             }
+            const st = STATE_BADGE[s.state];
             const det = h("details", { class: "stage" },
-                h("summary", null, h("span", { class: "title", text: s.title }), h("span", { class: "spacer" }), chips,
+                h("summary", null, h("span", { class: "title", text: s.title }), h("span", { class: "spacer" }),
+                    st ? h("span", { class: "badge " + st[0], text: st[1] }) : null,
                     s.elapsed_ms ? h("span", { class: "small dim", text: (s.elapsed_ms / 1000).toFixed(1) + "s" }) : null),
                 body);
-            return keyed(det, "stage:" + s.kind, counts.detect > 0 || counts.warning > 0);
+            return keyed(det, "stage:" + s.kind, false);
         }));
+    }
+
+    // Compact timeline: one time label per minute, consecutive identical
+    // messages collapsed.
+    function timelineView(d) {
+        const list = h("div", { class: "timeline" });
+        let lastMinute = "", last = null;
+        d.events.forEach(function (e) {
+            const minute = new Date(e.ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+            const text = e.message.replace(/^Task (\w+) failed on the agent: /, "$1 failed: ");
+            if (last && last.text === text) { last.n += 1; last.count.textContent = " ×" + last.n; return; }
+            if (minute !== lastMinute) { list.appendChild(h("div", { class: "tl-time", text: minute })); lastMinute = minute; }
+            const count = h("span", { class: "dim" });
+            list.appendChild(h("div", { class: "tl-ev " + (e.level === "error" ? "error" : "") }, text, count));
+            last = { text: text, n: 1, count: count };
+        });
+        return keyed(h("details", { class: "card tl-card" }, h("summary", null, h("span", { class: "title", text: "Timeline" }), h("span", { class: "small dim", text: " " + d.events.length + " events" })),
+            d.events.length ? list : h("p", { class: "small muted", text: "No events yet." })), "timeline", true);
     }
 
     // -------------------------------------------------------------- modals
@@ -370,7 +383,7 @@
     // -------------------------------------------------------------- boot
     function route() {
         const m = location.hash.match(/^#\/pin\/([0-9A-Za-z]{6})$/);
-        if (m) { S.lastHash = ""; renderDetail(m[1].toUpperCase()); } else renderHome();
+        if (m) { S.lastHash = ""; S.tab = null; renderDetail(m[1].toUpperCase()); } else renderHome();
     }
 
     async function boot() {

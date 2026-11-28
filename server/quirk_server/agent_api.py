@@ -15,8 +15,10 @@ server-side; the agent never sends verdicts):
 * timing plausibility (agent-reported vs. server-measured durations, scan
   throughput), consistency (hostname/user/PID across stages, agent visible in
   its own process list, memory scan covers the requested PIDs);
-* client IP changes, clock skew, missing elevation, debugger attached,
-  heartbeat loss (``lost``), maximum scan duration, moderator revocation.
+* agents not running as administrator are refused;
+* client IP changes, clock skew, debugger attached, heartbeat loss
+  (``lost``), the PIN deadline (15 min + 15 min once started), moderator
+  revocation.
 """
 
 from __future__ import annotations
@@ -121,6 +123,8 @@ class AgentService:
 
         if proto_ver != protocol.PROTOCOL_VERSION:
             return reject("This agent version is outdated. Download it again from the website.")
+        if not elevated:
+            return reject("quirk must be run as administrator.")
         pin = P.normalize(fields["pin"])
         if pin is None:
             return reject("Invalid PIN format.")
@@ -188,10 +192,10 @@ class AgentService:
             )
             c.execute(
                 "UPDATE pins SET status = ?, activated_at = ?, last_seen_at = ?, client_ip = ?, agent_version = ?, "
-                "hostname = ?, username = ?, machine_guid = ?, progress_pct = 0, progress_msg = 'Connected' "
-                "WHERE id = ?",
+                "hostname = ?, username = ?, machine_guid = ?, progress_pct = 0, progress_msg = 'Connected', "
+                "expires_at = expires_at + ? WHERE id = ?",
                 (P.IN_PROGRESS, now, now, ip, fields["agent_version"], fields["hostname"], fields["username"],
-                 fields["machine_guid"], pin_id),
+                 fields["machine_guid"], self.settings.scan_extension_minutes * 60, pin_id),
             )
             add_event(self.db, pin_id, "info",
                       f"Agent {fields['agent_version']} connected from {ip} — {fields['username']}@{fields['hostname']}")
@@ -207,9 +211,6 @@ class AgentService:
                 pin_in_name = P.normalize((re.search(r"quirk-([0-9a-z]{6})", fields["exe_name"], re.I) or [None, None])[1])
                 if pin_in_name and pin_in_name != pin:
                     add_event(self.db, pin_id, "info", f"Agent file name {fields['exe_name']!r} carries another PIN.")
-            if not elevated:
-                integrity(self.db, pin_id, "warning", "not_elevated",
-                          "Agent is not running as administrator; several checks will be incomplete.")
             skew = client_time - now
             if abs(skew) > CLOCK_SKEW_WARN_SECS:
                 integrity(self.db, pin_id, "warning", "clock_skew",
@@ -276,9 +277,9 @@ class AgentService:
             actx = AnalysisContext(self.db, self.settings, pin_id)
             if pin["status"] == P.REVOKED:
                 reply = self._close(c, sess, pin_id, None, {"type": "abort", "reason": "The moderator cancelled this check."})
-            elif pin["activated_at"] and now - pin["activated_at"] > self.settings.max_scan_minutes * 60:
-                add_event(self.db, pin_id, "error", "Scan exceeded the maximum duration and was stopped.")
-                reply = self._close(c, sess, pin_id, P.FAILED, {"type": "abort", "reason": "Scan took too long."})
+            elif now > pin["expires_at"]:
+                add_event(self.db, pin_id, "error", "Time limit reached: the scan was stopped (partial results are kept).")
+                reply = self._close(c, sess, pin_id, P.FAILED, {"type": "abort", "reason": "Time limit reached."})
             else:
                 reply = self._dispatch(c, sess, pin, msg, actx, submit)
 

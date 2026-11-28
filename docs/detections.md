@@ -11,13 +11,15 @@ underneath). Levels:
 
 Verdict: score ≥ 100 → **Cheater** (one detect is enough, no cross-family confirmation needed);
 score ≥ 12 → **Suspicious**; otherwise **Clean**. Weak signals together are capped at 99, so volume
-alone never makes a player a cheater. Moderators can override the verdict (stored with their name and
-note; the automatic verdict stays visible).
+alone never makes a player a cheater. The panel shows findings in a Detects / Warnings / Info switcher
+(each with its source check) and the raw per-check data under Details.
 
 "T0" below is when the PIN was created, i.e. when the player was called for the check. Sources: the old
 checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
 
 ## Agent integrity (server-side tamper checks)
+
+Agents not running as administrator are refused at the handshake.
 
 | Check | Level |
 |---|---|
@@ -27,7 +29,7 @@ checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](pr
 | Download token of another PIN | detect |
 | Replayed / out-of-order message, unauthenticated message, result for a task not issued / of the wrong type | detect |
 | Hostname or agent PID changes during the scan; agent missing from its own process list | detect |
-| Not elevated, clock skew > 5 min, IP change, implausible task durations or memory throughput, too few processes, memory scan skipped requested PIDs, scan aborted on the PC, second activation attempt | warning |
+| Clock skew > 5 min, IP change, implausible task durations or memory throughput, too few processes, memory scan skipped requested PIDs, scan aborted on the PC, second activation attempt | warning |
 
 ## System
 

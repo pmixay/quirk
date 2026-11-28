@@ -38,7 +38,6 @@ INTEGRITY_TITLES = {
     "foreign_token": "Agent copy belongs to another PIN",
     "reactivation": "Second activation attempt",
     "unpatched_agent": "Agent not downloaded through this server",
-    "not_elevated": "Agent not running as administrator",
     "clock_skew": "Player clock is off",
     "sequence": "Replayed / out-of-order message",
     "bad_message": "Message failed authentication",
@@ -100,11 +99,10 @@ class Core:
             store.add_event(self.db, row["id"], "error",
                             f"No contact from the agent for {now - row['last_seen_at']} s — it may have crashed or been closed. "
                             "Partial results are kept.")
-        for row in self.db.query("SELECT id FROM pins WHERE status IN ('in_progress','lost') AND activated_at < ?",
-                                 (now - s.max_scan_minutes * 60,)):
-            self.db.execute("UPDATE pins SET status = 'failed', finished_at = ? WHERE id = ?", (now, row["id"]))
+        for row in self.db.query("SELECT id FROM pins WHERE status IN ('in_progress','lost') AND expires_at < ?", (now,)):
+            self.db.execute("UPDATE pins SET status = 'failed', finished_at = ?, current_task = NULL WHERE id = ?", (now, row["id"]))
             self.db.execute("UPDATE sessions SET closed = 1 WHERE pin_id = ?", (row["id"],))
-            store.add_event(self.db, row["id"], "error", "Scan exceeded the maximum duration.")
+            store.add_event(self.db, row["id"], "error", "Time limit reached: the scan did not finish in time (partial results are kept).")
             store.recompute_verdict(self.db, row["id"])
 
 
@@ -136,7 +134,7 @@ async def read_body(request: Request, limit: int) -> bytes:
 
 def pin_summary(row: Any) -> dict[str, Any]:
     status = row["status"]
-    verdict = row["mod_verdict"] or row["verdict"]
+    verdict = row["verdict"]
     return {
         "pin": row["pin"],
         "note": row["note"],
@@ -154,8 +152,6 @@ def pin_summary(row: Any) -> dict[str, Any]:
         "client_ip": row["client_ip"],
         "verdict": verdict,
         "verdict_label": store.VERDICT_LABELS.get(verdict, verdict),
-        "auto_verdict": row["verdict"],
-        "mod_verdict": row["mod_verdict"],
         "score": row["score"],
         "created_by": row["created_by_name"] if "created_by_name" in row.keys() else None,
     }
@@ -342,7 +338,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def me(user: User) -> dict:
         return {
             "username": user.username, "is_admin": user.is_admin, "csrf": user.csrf,
-            "pin_ttl_minutes": settings.pin_ttl_minutes, "pin_ttl_max_minutes": settings.pin_ttl_max_minutes,
+            "pin_ttl_minutes": settings.pin_ttl_minutes, "scan_extension_minutes": settings.scan_extension_minutes,
             "agent": core.agent_binary.status(), "public_url": settings.public_url,
         }
 
@@ -362,11 +358,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/panel/pins")
     def create_pin(user: User, body: JsonBody) -> dict:
-        try:
-            ttl = int(body.get("ttl_minutes") or settings.pin_ttl_minutes)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "invalid TTL") from None
-        ttl = max(5, min(ttl, settings.pin_ttl_max_minutes))
+        ttl = settings.pin_ttl_minutes
         note = str(body.get("note", "")).strip()[:200]
         now = store.now()
         for _ in range(20):
@@ -382,7 +374,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             raise HTTPException(500, "could not allocate a PIN")
         pid = core.db.scalar("SELECT id FROM pins WHERE pin = ?", (pin,))
-        store.add_event(core.db, pid, "info", f"PIN created by {user.username} (valid {ttl} min).")
+        store.add_event(core.db, pid, "info", f"PIN created by {user.username} (valid {ttl} min, +{settings.scan_extension_minutes} min once the scan starts).")
         return {"pin": pin, "expires_at": now + ttl * 60}
 
     def _pin_row(pin: str) -> Any:
@@ -435,15 +427,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 counts[f["severity"]] = counts.get(f["severity"], 0) + 1
         for f in integrity:
             counts[f["severity"]] += 1
-        mod_by = core.db.scalar("SELECT username FROM users WHERE id = ?", (row["mod_verdict_by"],)) if row["mod_verdict_by"] else None
         return {
             **pin_summary(row),
             "agent_version": row["agent_version"],
             "machine_guid": row["machine_guid"],
             "downloaded_at": row["downloaded_at"],
-            "mod_note": row["mod_note"],
-            "mod_verdict_by": mod_by,
-            "mod_verdict_at": row["mod_verdict_at"],
             "challenge": sess["challenge_state"] if sess else None,
             "counts": counts,
             "integrity": integrity,
@@ -467,21 +455,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row["status"] in P.LIVE:
             raise HTTPException(409, "revoke the running scan first")
         core.db.execute("DELETE FROM pins WHERE id = ?", (row["id"],))
-        return {"ok": True}
-
-    @app.post("/api/panel/pins/{pin}/verdict")
-    def set_verdict(pin: str, user: User, body: JsonBody) -> dict:
-        row = _pin_row(pin)
-        verdict = body.get("verdict") or None
-        if verdict not in (None, *store.VERDICTS):
-            raise HTTPException(400, "invalid verdict")
-        note = str(body.get("note", ""))[:2000]
-        core.db.execute(
-            "UPDATE pins SET mod_verdict = ?, mod_note = ?, mod_verdict_by = ?, mod_verdict_at = ? WHERE id = ?",
-            (verdict, note, user.id if verdict else None, store.now() if verdict else None, row["id"]),
-        )
-        store.add_event(core.db, row["id"], "info",
-                        f"{user.username} set the verdict to {store.VERDICT_LABELS.get(verdict, 'automatic')}." + (f" Note: {note}" if note else ""))
         return {"ok": True}
 
     @app.post("/api/panel/pins/{pin}/reanalyze")

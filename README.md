@@ -30,7 +30,9 @@ detection with its justification. The player never sees results.
 
 ## How a check works
 
-1. **PIN** — the moderator creates a PIN (6 characters `0-9A-Z`, valid for a configurable time).
+1. **PIN** — the moderator creates a PIN (6 characters `0-9A-Z`). It is valid 15 minutes after
+   creation, plus 15 more once the scan starts; a scan still running at the deadline is stopped
+   (partial results are kept).
    Status: *Not activated → Downloaded → In progress → Finished*, or *Expired / Connection lost / Failed / Revoked*.
 2. **Download** — the public page only offers the file after the server verified the PIN is valid and
    not expired. The server copies the CI-built `quirk.exe`, writes the PIN, a random per-download token,
@@ -44,7 +46,8 @@ detection with its justification. The player never sees results.
    returns raw data; each result is stored immediately and analysed in the background.
 5. **Verdict** — each finding is `info`, `warning` (shown as info with a "!") or `detect`.
    One detect makes the scan **Cheater**; warnings (and infos from several families) make it
-   **Suspicious**; otherwise **Clean**. Moderators can override the verdict with a note.
+   **Suspicious**; otherwise **Clean**. The panel lists findings by level (Detects / Warnings /
+   Info) with the per-check data under Details.
 
 See [`docs/detections.md`](docs/detections.md) for every check and its level.
 
@@ -75,9 +78,8 @@ PC can neither read nor alter it.
 | `QUIRK_AGENT_EXE` | `./dist/quirk.exe` | Unmodified release `quirk.exe` from CI. |
 | `QUIRK_DATA_DIR` | `./data` | SQLite database and the server key (`server_key`, keep it secret and backed up). |
 | `QUIRK_HOST` / `QUIRK_PORT` | `0.0.0.0` / `8080` | Listen address. |
-| `QUIRK_PIN_TTL_MINUTES` | `30` | Default PIN lifetime (moderators can choose up to `QUIRK_PIN_TTL_MAX_MINUTES`). |
+| `QUIRK_PIN_TTL_MINUTES` / `QUIRK_SCAN_EXTENSION_MINUTES` | `15` / `15` | PIN lifetime after creation, and the extra time added once the scan starts. |
 | `QUIRK_HEARTBEAT_SECS` / `QUIRK_LOST_AFTER_SECS` | `10` / `90` | Agent heartbeat and when a silent scan becomes *Connection lost*. |
-| `QUIRK_MAX_SCAN_MINUTES` | `120` | Hard limit for one scan. |
 | `QUIRK_MODRINTH` | `1` | Look up unknown mods on Modrinth. |
 | `QUIRK_TRUST_PROXY`, `QUIRK_SECURE_COOKIES` | off | Enable behind an HTTPS reverse proxy. |
 | `QUIRK_ADMIN_USER` / `QUIRK_ADMIN_PASSWORD` | — | Create the first admin on start if no accounts exist. |
@@ -97,8 +99,11 @@ Local build (Windows, MSVC):
 cargo build --release -p quirk-agent
 ```
 
-The agent requests administrator rights (manifest), shows only a progress line, and never prints
-scan results. Launcher secrets in command lines (`--accessToken` …) are redacted before sending.
+The agent only runs as administrator: the manifest requires elevation, the agent refuses to scan
+from a non-elevated token (offering "Restart as administrator"), and the server rejects non-elevated
+agents. It shows a small window with progress (and a PIN field when the PIN can't be taken from the
+download), never scan results. Launcher secrets in command lines (`--accessToken` …) are redacted
+before sending.
 
 ## Development
 

@@ -59,12 +59,7 @@ CREATE TABLE IF NOT EXISTS pins (
     machine_guid   TEXT,
     verdict        TEXT,
     max_severity   TEXT,
-    score          INTEGER NOT NULL DEFAULT 0,
-    -- Manual verdict by a moderator; overrides the automatic one in the UI.
-    mod_verdict    TEXT,
-    mod_note       TEXT NOT NULL DEFAULT '',
-    mod_verdict_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    mod_verdict_at INTEGER
+    score          INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS pins_status ON pins(status);
 CREATE INDEX IF NOT EXISTS pins_machine ON pins(machine_guid);

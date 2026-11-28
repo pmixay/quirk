@@ -54,8 +54,7 @@ def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str]]:
 
 
 def recompute_verdict(db: Database, pin_id: int) -> str | None:
-    """Automatic verdict from the score. A moderator override (``mod_verdict``)
-    is stored separately and always wins in the panel."""
+    """Verdict (clean / suspicious / cheater) from the score."""
     findings = collect_findings(db, pin_id)
     total = score([(s, c) for s, c, _ in findings])
     top = max_severity([s for s, _, _ in findings])

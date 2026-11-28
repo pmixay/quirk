@@ -333,12 +333,10 @@ def test_detections_flow_into_verdict(env):
     d = client.get(f"/api/panel/pins/{pin}").json()
     pf = next(s for s in d["stages"] if s["kind"] == "prefetch")
     names = [f["title"] for f in pf["report"]["findings"] if f["severity"] == "detect"]
-    assert any("UPDATE.EXE" in n or "NURSULTAN" in n for n in names)
+    assert "Renamed prefetch file" in names and any("Nursultan" in n for n in names)
     assert d["verdict"] == "cheater"
-    # Moderator override wins in the UI but keeps the automatic verdict.
-    assert client.post(f"/api/panel/pins/{pin}/verdict", json={"verdict": "clean", "note": "false alarm"}).status_code == 200
-    d = client.get(f"/api/panel/pins/{pin}").json()
-    assert d["verdict"] == "clean" and d["auto_verdict"] == "cheater"
+    # There is no manual verdict override.
+    assert client.post(f"/api/panel/pins/{pin}/verdict", json={"verdict": "clean"}).status_code in (404, 405)
 
 
 def test_csrf_and_auth_required(env):
@@ -367,3 +365,43 @@ def test_security_headers(env):
     r = client.get("/")
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_non_admin_agent_rejected(env):
+    client, core = env
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    r = FakeAgent(client, exe, payload).hello(elevated=False)
+    assert r["status"] == "rejected" and "administrator" in r["reason"]
+    # The PIN is still usable by an elevated run.
+    assert FakeAgent(client, exe, payload).hello()["status"] == "accepted"
+
+
+def test_pin_ttl_15_plus_15(env):
+    client, core = env
+    before = int(time.time())
+    r = client.post("/api/panel/pins", json={"note": "x", "ttl_minutes": 999})
+    pin, expires = r.json()["pin"], r.json()["expires_at"]
+    assert 15 * 60 - 5 <= expires - before <= 15 * 60 + 5  # TTL is fixed, client value ignored
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    d = client.get(f"/api/panel/pins/{pin}").json()
+    assert d["expires_at"] == expires + 15 * 60  # +15 min once the scan started
+    task = agent.answer_challenge()
+    # Past the deadline the scan is stopped, partial results are kept.
+    core.db.execute("UPDATE pins SET expires_at = ? WHERE pin = ?", (int(time.time()) - 1, pin))
+    reply = agent.send({"type": "progress", "task_id": task["id"], "percent": 1, "message": "x"})
+    assert reply["type"] == "abort"
+    assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "failed"
+
+
+def test_sweeper_stops_scan_past_deadline(env):
+    client, core = env
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    core.db.execute("UPDATE pins SET expires_at = ? WHERE pin = ?", (int(time.time()) - 1, pin))
+    core.sweep()
+    assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "failed"
