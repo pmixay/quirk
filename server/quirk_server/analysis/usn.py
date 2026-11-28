@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .. import launchers
 from ..report import StageReport
 from .common import DAY, Anchors, filetime_to_unix, fmt_ts, mods_dir
 from .context import AnalysisContext
@@ -81,7 +82,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                         pf_deleted_after_t0 += 1
                 elif ext in _INTERESTING_EXT:
                     note = ""
-                    if during:
+                    if not hits and launchers.is_transient_launcher_record(fname, r.get("parent")):
+                        # Modrinth's theseus.jar / extracted natives: the
+                        # launcher deletes them when the game exits.
+                        note = "per-launch launcher file"
+                    elif during:
                         note = "deleted during the check"
                     elif a.java_start and ts >= a.java_start and ext == ".jar" and mods_dir(path):
                         note = "mod deleted while Minecraft was running"

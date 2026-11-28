@@ -905,6 +905,11 @@ pub struct ReadFilesSpec {
     pub max_files: u32,
     pub max_bytes_per_file: u32,
     pub max_total_bytes: u64,
+    /// Per pattern (same index as `patterns`): keep only the N most recently
+    /// modified matches (0 or missing = all). Lets the server ask for "the 3
+    /// newest crash reports" without old files eating the read budget.
+    #[serde(default)]
+    pub newest_per_pattern: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -140,10 +140,13 @@ MINECRAFT_CMDLINE_MARKERS = (
 )
 
 JAVA_AGENT_TERMS = ("-javaagent", "-agentpath", "-agentlib", "-xbootclasspath")
-#: Java agents shipped by legitimate launchers/clients.
+#: Legacy substring list, no longer used by the analyzers: launcher agents are
+#: accepted only by exact name + location/context in
+#: ``launchers.agent_allowed`` (see docs/launchers.md). Brand words such as
+#: "lunar" or "feather" were removed because any cheat agent dropped into
+#: ``.lunarclient\`` matched them.
 JAVA_AGENT_ALLOW = (
-    "authlib-injector", "authlib_injector", "lunar", "feather", "badlion", "labymod", "log4j", "jdwp",
-    "idea_rt", "jetbrains", "yourkit", "jmxremote", "essential",
+    "authlib-injector", "authlib_injector", "jdwp", "idea_rt", "jetbrains", "yourkit",
 )
 
 #: Debuggers / memory editors that can tamper with the agent if running.

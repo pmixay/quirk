@@ -9,6 +9,7 @@ import json
 import re
 from urllib.parse import urlparse
 
+from .. import launchers
 from .. import signatures as sig
 from ..report import StageReport
 from .bam import judge_executed
@@ -38,6 +39,19 @@ def _text(blob: dict) -> str:
 
 def _agent_args(text: str) -> list[str]:
     return re.findall(r"-javaagent:(\"[^\"]+\"|[^\s\"]+)", text, re.IGNORECASE)
+
+
+#: ``-javaagent:`` / ``-agentpath:`` values in launcher configs. JSON escapes
+#: (``\\``, ``\"``) and quoted values are handled.
+_CONFIG_AGENT = re.compile(r"(-javaagent|-agentpath):(\\\"[^\"\\]+\\\"|\"[^\"]+\"|[^\s\",]+)", re.IGNORECASE)
+
+
+def _config_agents(text: str) -> list[tuple[str, str]]:
+    out = []
+    for term, value in _CONFIG_AGENT.findall(text):
+        value = value.replace('\\"', "").strip('"').replace("\\\\", "\\")
+        out.append((term.lower(), value))
+    return out
 
 
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
@@ -92,14 +106,14 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             if m:
                 rep.add("warning", "Game connected through a local proxy",
                         f"'{m.group(0).strip()}' in {path}, local proxies are used by packet cheats (e.g. Takker).", "logs")
-            accounts.update(_SETTING_USER.findall(text))
+            # Lunar Client logs vanilla's "PlayerNNN" placeholder before the real name.
+            accounts.update(launchers.drop_placeholder_nicks(_SETTING_USER.findall(text)))
 
-        elif name in ("launcher_profiles.json", "tlauncherprofiles.json", "tlauncher-2.0.properties"):
-            for agent in _agent_args(text):
-                value = agent.strip('"')
-                if any(x in value.lower() for x in sig.JAVA_AGENT_ALLOW):
+        elif launchers.is_config_file(path):
+            for term, value in _config_agents(text):
+                if launchers.agent_allowed(term, value, source=path):
                     continue
-                rep.add("warning", "Launcher profile adds a Java agent", f"-javaagent:{value} in {path}", "launcher")
+                rep.add("warning", "Launcher profile adds a Java agent", f"{term}:{value} in {path}", "launcher")
             for vid in re.findall(r'"lastVersionId"\s*:\s*"([^"]+)"', text):
                 toks = set(re.split(r"[^a-z0-9]+", vid.lower())) & CLIENT_VERSION_TOKENS
                 if toks:
@@ -117,12 +131,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             if toks:
                 rep.add("detect", "Installed Minecraft version belongs to a cheat client", f"id {vid!r} in {path}", "versions")
             main = doc.get("mainClass")
-            if main and main not in sig.KNOWN_MAIN_CLASSES and not doc.get("inheritsFrom"):
+            known = main in sig.KNOWN_MAIN_CLASSES or launchers.is_known_client_main_class(main)
+            if main and not known and not doc.get("inheritsFrom"):
                 rep.add("warning", "Minecraft version with an unknown main class", f"{main} ({path})", "versions")
-            elif main and main not in sig.KNOWN_MAIN_CLASSES:
+            elif main and not known:
                 rep.add("info", "Modded version with a custom main class", f"{main} ({path})", "versions")
             for agent in _agent_args(json.dumps(doc.get("arguments") or {})):
-                if not any(x in agent.lower() for x in sig.JAVA_AGENT_ALLOW):
+                if not launchers.agent_allowed("-javaagent", agent.strip('"').replace("\\\\", "\\"), source=path):
                     rep.add("warning", "Version profile adds a Java agent", f"-javaagent:{agent} in {path}", "versions")
 
     if accounts:

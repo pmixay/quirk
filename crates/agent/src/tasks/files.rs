@@ -25,7 +25,8 @@ pub fn read_files(spec: &ReadFilesSpec, ctx: &TaskCtx) -> Result<ReadFilesResult
             break;
         }
         ctx.set(((i * 100) / n) as u32, "reading files");
-        for path in fswalk::expand_pattern(pat, false, 4096) {
+        let newest = spec.newest_per_pattern.get(i).copied().unwrap_or(0) as usize;
+        for path in newest_first(fswalk::expand_pattern(pat, false, 4096), newest) {
             let Ok(meta) = std::fs::metadata(&path) else { continue };
             if !meta.is_file() || !seen.insert(util::norm_path(&path)) {
                 continue;
@@ -54,6 +55,18 @@ pub fn read_files(spec: &ReadFilesSpec, ctx: &TaskCtx) -> Result<ReadFilesResult
         }
     }
     Ok(res)
+}
+
+/// With `keep > 0`: the `keep` most recently modified paths, newest first.
+/// Otherwise the paths unchanged.
+fn newest_first(mut paths: Vec<std::path::PathBuf>, keep: usize) -> Vec<std::path::PathBuf> {
+    if keep == 0 || paths.len() <= 1 {
+        return paths;
+    }
+    let mtime = |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut keyed: Vec<_> = paths.drain(..).map(|p| (mtime(&p), p)).collect();
+    keyed.sort_by_key(|k| std::cmp::Reverse(k.0));
+    keyed.into_iter().take(keep).map(|(_, p)| p).collect()
 }
 
 fn sha256(d: &[u8]) -> [u8; 32] {
@@ -135,6 +148,7 @@ mod tests {
             max_files: 10,
             max_bytes_per_file: 4,
             max_total_bytes: 100,
+            newest_per_pattern: vec![],
         };
         let mut r = read_files(&spec, &TaskCtx::new()).unwrap();
         r.files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -153,6 +167,39 @@ mod tests {
         assert!(s.entries[0].exists && !s.entries[0].is_dir && s.entries[0].size == 3);
         assert_eq!(s.entries[0].sha256.as_deref().map(str::len), Some(64));
         assert!(!s.entries[1].exists);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn newest_per_pattern_keeps_most_recent() {
+        use std::time::{Duration, SystemTime};
+        let tmp = std::env::temp_dir().join(format!("quirk-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("crash")).unwrap();
+        std::fs::create_dir_all(tmp.join("other")).unwrap();
+        let base = SystemTime::now() - Duration::from_secs(10_000);
+        for (i, name) in ["old.txt", "mid.txt", "new.txt"].iter().enumerate() {
+            let p = tmp.join("crash").join(name);
+            std::fs::write(&p, name.as_bytes()).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(base + Duration::from_secs(1000 * i as u64)).unwrap();
+        }
+        std::fs::write(tmp.join("other/a.txt"), b"a").unwrap();
+        std::fs::write(tmp.join("other/b.txt"), b"b").unwrap();
+        let spec = ReadFilesSpec {
+            patterns: vec![format!("{}/crash/*.txt", tmp.display()), format!("{}/other/*.txt", tmp.display())],
+            max_files: 10,
+            max_bytes_per_file: 100,
+            max_total_bytes: 1000,
+            // Second pattern has no entry: unlimited.
+            newest_per_pattern: vec![2],
+        };
+        let r = read_files(&spec, &TaskCtx::new()).unwrap();
+        let names: Vec<String> =
+            r.files.iter().map(|f| Path::new(&f.path).file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(&names[..2], &["new.txt", "mid.txt"]);
+        assert_eq!(names.len(), 4);
+        assert!(!names.contains(&"old.txt".to_string()));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

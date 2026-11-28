@@ -3,6 +3,7 @@ library markers (Impact/Baritone/X-Ray folders)."""
 
 from __future__ import annotations
 
+from .. import launchers
 from .. import signatures as sig
 from ..report import StageReport
 from . import prefetch
@@ -26,7 +27,7 @@ def paths_to_stat(ctx: AnalysisContext) -> list[str]:
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("stat_paths", "Traced files")
     entries = [e for e in raw.get("entries") or [] if isinstance(e, dict)]
-    gone_rows, present_rows = [], []
+    gone_rows, present_rows, transient_rows = [], [], []
     vols = Volumes(ctx)
     java_refs = {p.lower() for p in prefetch.java_references(ctx.stage_raw("prefetch"), vols)}
     for e in entries:
@@ -46,8 +47,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if e.get("exists"):
             present_rows.append([path, e.get("size"), fmt_ts(e.get("modified_unix"))])
             continue
-        gone_rows.append([path])
         hits = [h for h in match_exec_name(path) if h.severity == "detect"]
+        if not hits and launchers.is_transient_launcher_file(path):
+            # Per-launch files the launcher deletes itself (Modrinth's
+            # theseus.jar, extracted LWJGL natives): gone by design.
+            transient_rows.append([path])
+            continue
+        gone_rows.append([path])
         if low in java_refs:
             sev = "detect" if hits else "warning"
             rep.add(sev, f"File loaded by Java no longer exists: {basename(path)}",
@@ -60,4 +66,5 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep.stat("Missing", len(gone_rows))
     rep.table("Traced files that no longer exist", ["Path"], gone_rows, open=bool(gone_rows) and len(gone_rows) <= 20)
     rep.table("Traced files still present", ["Path", "Size", "Modified (UTC)"], present_rows)
+    rep.table("Per-launch launcher files (deleted by the launcher)", ["Path"], transient_rows)
     return rep
