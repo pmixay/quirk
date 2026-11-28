@@ -81,6 +81,7 @@ fn probe_inside_a_real_jvm() {
         std::fs::read_dir(src.join(dir)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "java")).collect()
     };
     for (dir, out) in [("cheat", "cheat"), ("legit", "legit"), ("agent", "agent"), ("main", "main")] {
+        std::fs::create_dir_all(tmp.join(out)).unwrap(); // javac 8 does not create -d
         run(Command::new(&javac).arg("-d").arg(tmp.join(out)).args(javas(dir)));
     }
     run(Command::new(&jar).arg("cf").arg(tmp.join("legit.jar")).arg("-C").arg(tmp.join("legit")).arg("."));

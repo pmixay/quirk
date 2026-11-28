@@ -326,6 +326,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         for dir in ["cheat", "legit", "agent", "main"] {
+            std::fs::create_dir_all(tmp.join(dir)).unwrap(); // javac 8 does not create -d
             let files: Vec<PathBuf> =
                 std::fs::read_dir(src.join(dir)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "java")).collect();
             run(Command::new(bin("javac")).arg("-d").arg(tmp.join(dir)).args(files));
