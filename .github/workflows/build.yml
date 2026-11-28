@@ -65,8 +65,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # The probe test loads the probe library into a real JVM; build it first.
       - name: Rust tests
-        run: cargo test --locked --workspace
+        run: |
+          cargo build --locked -p quirk-jvmprobe
+          cargo test --locked --workspace
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:

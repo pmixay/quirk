@@ -25,8 +25,14 @@ fn embed_probe(out: &Path) {
     let required = std::env::var_os("QUIRK_REQUIRE_PROBE").is_some();
     let mut bytes = Vec::new();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // OUT_DIR = <target>/<profile>/build/quirk-agent-<hash>/out
-        let default = out.ancestors().nth(3).map(|p| p.join("quirk_jvmprobe.dll"));
+        // OUT_DIR is somewhere below <target>/<profile> (the depth depends on
+        // the cargo version's build-dir layout): take the first ancestor that
+        // holds the DLL, else <profile> under the old layout for the message.
+        let default = out
+            .ancestors()
+            .map(|p| p.join("quirk_jvmprobe.dll"))
+            .find(|p| p.is_file())
+            .or_else(|| out.ancestors().nth(3).map(|p| p.join("quirk_jvmprobe.dll")));
         let path = std::env::var_os("QUIRK_PROBE_DLL").map(PathBuf::from).or(default);
         if let Some(path) = path {
             println!("cargo:rerun-if-changed={}", path.display());

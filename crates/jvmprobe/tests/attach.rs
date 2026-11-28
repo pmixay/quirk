@@ -29,13 +29,32 @@ fn run(cmd: &mut Command) {
     assert!(st.success(), "{cmd:?} failed");
 }
 
+/// The newest probe library under the target directory: `cargo test` builds
+/// it next to the test binary, `cargo build` into `target/<profile>`, and the
+/// exact folders depend on the cargo version's build-dir layout.
 fn library() -> PathBuf {
-    // `cargo test` builds the cdylib next to the test binary (target/<profile>/deps);
-    // a plain `cargo build` puts it one level up.
-    let exe = std::env::current_exe().unwrap();
-    let deps = exe.parent().unwrap();
     let name = if cfg!(target_os = "macos") { "libquirk_jvmprobe.dylib" } else { "libquirk_jvmprobe.so" };
-    [deps.join(name), deps.parent().unwrap().join(name)].into_iter().find(|p| p.exists()).unwrap_or_else(|| deps.join(name))
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().to_path_buf();
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut stack = vec![target];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if p.file_name().is_some_and(|n| n != "tmp" && n != "incremental" && n != "doc") {
+                    stack.push(p);
+                }
+            } else if p.file_name().is_some_and(|n| n == name) {
+                let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                if best.as_ref().is_none_or(|(bt, _)| t > *bt) {
+                    best = Some((t, p));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or_else(|| PathBuf::from(name))
 }
 
 struct Kill(Child);
