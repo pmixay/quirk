@@ -75,7 +75,7 @@ agent endpoints `/api/agent/hello`, `/api/agent/msg`, `/api/agent/pubkey`, downl
 rewriting paths. The agent's API base defaults to `https://check.arbuz.lol/api`; downloaded copies carry
 the API base of the server they came from.
 
-Put the server behind an HTTPS reverse proxy (`QUIRK_TRUST_PROXY=1`, `QUIRK_SECURE_COOKIES=1`). Agent
+Put the server behind an HTTPS reverse proxy (`QUIRK_TRUST_PROXY=1`; cookies are `Secure` automatically for an https site URL). Agent
 traffic is end-to-end encrypted on top of TLS, so a TLS-intercepting proxy or antivirus on the player's
 PC can neither read nor alter it.
 
@@ -90,7 +90,10 @@ PC can neither read nor alter it.
 | `QUIRK_RECENT_WINDOW_MINUTES` | `30` | Recency window: deleting, cleaning or running something from this many minutes before the PIN was created counts as "around the check" (detect). |
 | `QUIRK_HEARTBEAT_SECS` / `QUIRK_LOST_AFTER_SECS` | `10` / `90` | Agent heartbeat and when a silent scan becomes *Connection lost*. |
 | `QUIRK_MODRINTH` | `1` | Look up unknown mods on Modrinth. |
-| `QUIRK_TRUST_PROXY`, `QUIRK_SECURE_COOKIES` | off | Enable behind an HTTPS reverse proxy. |
+| `QUIRK_TRUST_PROXY` | off | Enable behind an HTTPS reverse proxy. |
+| `QUIRK_SECURE_COOKIES` | auto | `Secure` panel cookies: on when the site URL is https; `1`/`0` to force. |
+| `QUIRK_REMEMBER_DAYS` / `QUIRK_SESSION_MAX_DAYS` | `30` / `90` | "Keep me signed in": each use of the panel extends the session to 30 days, up to 90 days after signing in. |
+| `QUIRK_SESSION_HOURS` | `12` | Sessions without "Keep me signed in": browser-session cookie, expires after 12 idle hours. |
 | `QUIRK_ADMIN_USER` / `QUIRK_ADMIN_PASSWORD` | — | Create the first admin on start if no accounts exist. |
 | `QUIRK_ALLOW_UNPATCHED_AGENTS` | off | Development only: accept agents not downloaded through the server. |
 

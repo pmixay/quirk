@@ -225,6 +225,8 @@ tr.click:hover td { background: rgba(52, 230, 212, .05); }
 .actions { display: flex; gap: 8px; }
 
 .progress-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; }
+.check { display: flex; align-items: center; gap: 10px; margin: 2px 0 18px; font-weight: 600; color: var(--text); cursor: pointer; user-select: none; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--aqua); cursor: pointer; }
 .banner-warn { display: flex; gap: 12px; align-items: center; padding: 12px 18px; border-color: var(--amber); background: linear-gradient(90deg, var(--amber-bg), transparent 70%), var(--card); }
 .banner-icon { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--amber); color: #1d1300; font: 800 16px/1 var(--head); }
 .banner-title { font-size: 15px; font-weight: 700; color: var(--amber); }

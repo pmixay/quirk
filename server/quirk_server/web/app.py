@@ -177,14 +177,30 @@ def debug_info(row: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def current_user(request: Request) -> auth.User:
+def session_policy(settings: Settings) -> auth.SessionPolicy:
+    return auth.SessionPolicy(idle_secs=settings.session_hours * 3600, remember_secs=settings.remember_days * 86400,
+                              max_secs=max(settings.session_max_days, 1) * 86400)
+
+
+def set_session_cookie(resp: Response, settings: Settings, token: str, remember: bool, expires_at: int) -> None:
+    """Remembered sessions get a persistent cookie that lives as long as the
+    session; others a browser-session cookie."""
+    max_age = max(0, expires_at - int(time.time())) if remember else None
+    resp.set_cookie(auth.COOKIE_NAME, token, max_age=max_age, httponly=True, samesite="lax",
+                    secure=settings.secure_cookies, path="/")
+
+
+def current_user(request: Request, response: Response) -> auth.User:
     core: Core = request.app.state.core
-    user = auth.session_user(core.db, request.cookies.get(auth.COOKIE_NAME))
-    if user is None:
+    token = request.cookies.get(auth.COOKIE_NAME)
+    sess = auth.load_session(core.db, token, session_policy(core.settings))
+    if sess is None:
         raise HTTPException(401, "not logged in")
-    if request.method not in ("GET", "HEAD") and not auth.csrf_ok(user, request.headers.get("x-csrf-token")):
+    if request.method not in ("GET", "HEAD") and not auth.csrf_ok(sess.user, request.headers.get("x-csrf-token")):
         raise HTTPException(403, "bad CSRF token")
-    return user
+    if sess.renewed and sess.remember and token:
+        set_session_cookie(response, core.settings, token, True, sess.expires_at)
+    return sess.user
 
 
 def admin_user(user: Annotated[auth.User, Depends(current_user)]) -> auth.User:
@@ -322,7 +338,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # -- moderator auth --------------------------------------------------------
 
     @app.get("/login", response_class=HTMLResponse)
-    def login_page() -> HTMLResponse:
+    def login_page(request: Request) -> Response:
+        # already signed in: straight to the panel
+        if auth.session_user(core.db, request.cookies.get(auth.COOKIE_NAME)) is not None:
+            return RedirectResponse("/panel", status_code=303)
         return page("login.html")
 
     @app.post("/api/auth/login")
@@ -334,26 +353,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         uid = auth.verify_login(core.db, username, str(body.get("password", ""))[:256])
         if uid is None:
             raise HTTPException(401, "Wrong username or password.")
-        token = auth.create_session(core.db, uid, ip, settings.session_hours)
+        remember = body.get("remember", True) is not False
+        token, expires = auth.create_session(core.db, uid, ip, session_policy(settings), remember)
         resp = JSONResponse({"ok": True})
-        resp.set_cookie(auth.COOKIE_NAME, token, max_age=settings.session_hours * 3600, httponly=True,
-                        samesite="strict", secure=settings.secure_cookies, path="/")
+        set_session_cookie(resp, settings, token, remember, expires)
         return resp
 
     @app.post("/api/auth/logout")
     def logout(request: Request) -> JSONResponse:
         auth.destroy_session(core.db, request.cookies.get(auth.COOKIE_NAME))
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie(auth.COOKIE_NAME, path="/")
+        resp.delete_cookie(auth.COOKIE_NAME, path="/", httponly=True, samesite="lax", secure=settings.secure_cookies)
         return resp
 
     # -- panel -----------------------------------------------------------------
 
     @app.get("/panel", response_class=HTMLResponse)
     def panel_page(request: Request) -> Response:
-        if auth.session_user(core.db, request.cookies.get(auth.COOKIE_NAME)) is None:
+        token = request.cookies.get(auth.COOKIE_NAME)
+        sess = auth.load_session(core.db, token, session_policy(settings))
+        if sess is None:
             return RedirectResponse("/login", status_code=303)
-        return page("panel.html")
+        resp = page("panel.html")
+        if sess.renewed and sess.remember and token:
+            set_session_cookie(resp, settings, token, True, sess.expires_at)
+        return resp
 
     @app.get("/api/panel/me")
     def me(user: User) -> dict:

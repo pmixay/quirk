@@ -11,6 +11,7 @@
             body: JSON.stringify({
                 username: document.getElementById("username").value,
                 password: document.getElementById("password").value,
+                remember: document.getElementById("remember").checked,
             }),
         }).catch(function () { return null; });
         if (!r) { msg.textContent = "Network error."; return; }

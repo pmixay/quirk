@@ -1,8 +1,12 @@
 """Moderator accounts and browser sessions.
 
 * Passwords: Argon2id (argon2-cffi defaults).
-* Sessions: random 256-bit token in an ``HttpOnly; SameSite=Strict`` cookie;
-  only its SHA-256 is stored.
+* Sessions: random 256-bit token in an ``HttpOnly; SameSite=Lax`` cookie
+  (``Secure`` behind HTTPS); only its SHA-256 is stored. "Keep me signed in"
+  sessions slide: every use extends them by ``remember_days`` up to
+  ``session_max_days`` after the sign-in; others expire after
+  ``session_hours`` idle and use a browser-session cookie. Changing the
+  password ends every session of that account.
 * CSRF: every state-changing panel request must echo the per-session token in
   the ``X-CSRF-Token`` header (the panel JS reads it from ``/api/panel/me``).
 """
@@ -94,28 +98,71 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_session(db: Database, user_id: int, ip: str, hours: int) -> str:
+#: A session's expiry is written back at most this often (not on every request).
+RENEW_EVERY_SECS = 300
+
+
+@dataclass(slots=True, frozen=True)
+class SessionPolicy:
+    idle_secs: int
+    remember_secs: int
+    max_secs: int
+
+    def ttl(self, remember: bool) -> int:
+        return self.remember_secs if remember else self.idle_secs
+
+
+@dataclass(slots=True)
+class Session:
+    user: User
+    remember: bool
+    created_at: int
+    expires_at: int
+    #: Set when this request extended the session (the cookie is re-sent).
+    renewed: bool = False
+
+
+def create_session(db: Database, user_id: int, ip: str, policy: SessionPolicy, remember: bool) -> tuple[str, int]:
+    """New session token and its expiry."""
     token = secrets.token_urlsafe(32)
     now = int(time.time())
+    expires = now + min(policy.ttl(remember), policy.max_secs)
     db.execute(
-        "INSERT INTO auth_sessions (token_hash, user_id, csrf, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (_token_hash(token), user_id, secrets.token_urlsafe(24), ip, now, now + hours * 3600),
+        "INSERT INTO auth_sessions (token_hash, user_id, csrf, ip, created_at, expires_at, remember, last_seen) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (_token_hash(token), user_id, secrets.token_urlsafe(24), ip, now, expires, int(remember), now),
     )
     db.execute("DELETE FROM auth_sessions WHERE expires_at < ?", (now,))
-    return token
+    return token, expires
+
+
+def load_session(db: Database, token: str | None, policy: SessionPolicy | None = None) -> Session | None:
+    """The session for ``token``; with ``policy`` an active session is also
+    extended (sliding expiry, capped at ``max_secs`` after the sign-in)."""
+    if not token or len(token) > 128:
+        return None
+    th = _token_hash(token)
+    row = db.query_one(
+        "SELECT u.id, u.username, u.is_admin, s.csrf, s.expires_at, s.created_at, s.remember, s.last_seen FROM auth_sessions s "
+        "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
+        (th,),
+    )
+    now = int(time.time())
+    if row is None or row["expires_at"] < now:
+        return None
+    sess = Session(User(row["id"], row["username"], bool(row["is_admin"]), row["csrf"]), bool(row["remember"]),
+                   row["created_at"], row["expires_at"])
+    if policy is not None and now - (row["last_seen"] or 0) >= RENEW_EVERY_SECS:
+        new_exp = min(now + policy.ttl(sess.remember), row["created_at"] + policy.max_secs)
+        db.execute("UPDATE auth_sessions SET last_seen = ?, expires_at = MAX(expires_at, ?) WHERE token_hash = ?", (now, new_exp, th))
+        if new_exp > sess.expires_at:
+            sess.expires_at, sess.renewed = new_exp, True
+    return sess
 
 
 def session_user(db: Database, token: str | None) -> User | None:
-    if not token or len(token) > 128:
-        return None
-    row = db.query_one(
-        "SELECT u.id, u.username, u.is_admin, s.csrf, s.expires_at FROM auth_sessions s "
-        "JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
-        (_token_hash(token),),
-    )
-    if row is None or row["expires_at"] < time.time():
-        return None
-    return User(row["id"], row["username"], bool(row["is_admin"]), row["csrf"])
+    sess = load_session(db, token)
+    return sess.user if sess else None
 
 
 def destroy_session(db: Database, token: str | None) -> None:

@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     csrf       TEXT NOT NULL,
     ip         TEXT,
     created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    remember   INTEGER NOT NULL DEFAULT 0,
+    last_seen  INTEGER
 );
 
 -- One row per PIN; the PIN's lifecycle *is* the scan's lifecycle.
@@ -149,7 +151,21 @@ class Database:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(SCHEMA)
+            self._migrate()
         self._depth = 0
+
+    #: Columns added after a table was first created (``CREATE TABLE IF NOT
+    #: EXISTS`` does not add them to existing databases).
+    _ADDED_COLUMNS = {
+        "auth_sessions": {"remember": "INTEGER NOT NULL DEFAULT 0", "last_seen": "INTEGER"},
+    }
+
+    def _migrate(self) -> None:
+        for table, cols in self._ADDED_COLUMNS.items():
+            have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in cols.items():
+                if name not in have:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     def close(self) -> None:
         with self._lock:
