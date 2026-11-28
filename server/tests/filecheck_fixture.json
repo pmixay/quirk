@@ -1,0 +1,73 @@
+{
+  "candidates": 16,
+  "cloud_skipped": 0,
+  "dirs_skipped": 1,
+  "files_seen": 19,
+  "mismatches": [
+    {
+      "ext": ".jar",
+      "magic_hex": "4d5a900003000000",
+      "path": "AppData/Roaming/.minecraft/mods/cheat.jar",
+      "size": 10
+    },
+    {
+      "ext": ".png",
+      "magic_hex": "68656c6c6f",
+      "path": "AppData/Roaming/.minecraft/notes.png",
+      "size": 5
+    },
+    {
+      "ext": ".zip",
+      "magic_hex": "cafebabe00000034",
+      "path": "AppData/Roaming/.minecraft/resourcepacks/pack.zip",
+      "size": 8
+    },
+    {
+      "ext": ".dll",
+      "magic_hex": "504b030414000800",
+      "path": "AppData/Roaming/.minecraft/x.dll",
+      "size": 8
+    },
+    {
+      "ext": ".mp3",
+      "magic_hex": "4d5a900003000000",
+      "path": "Desktop/hitboxes.mp3",
+      "size": 9400174
+    },
+    {
+      "ext": ".pdf",
+      "magic_hex": "cafebabe00000034",
+      "path": "Desktop/loader.pdf",
+      "size": 8
+    },
+    {
+      "ext": ".png",
+      "magic_hex": "4d5a900003000000",
+      "path": "Documents/fake/node_modules/hidden.png",
+      "size": 10
+    },
+    {
+      "ext": ".png",
+      "magic_hex": "4d5a900003000000",
+      "path": "Downloads/Telegram Desktop/autobuy.png",
+      "size": 10
+    },
+    {
+      "ext": ".exe",
+      "magic_hex": "504b030414000800",
+      "path": "Downloads/broken.exe",
+      "size": 8
+    },
+    {
+      "ext": ".mp3",
+      "magic_hex": "4d5a900003000000",
+      "path": "Downloads/hitbox.mp3",
+      "size": 10
+    }
+  ],
+  "mismatches_total": 10,
+  "scanned": 16,
+  "stopped": null,
+  "truncated": false,
+  "unreadable": 0
+}

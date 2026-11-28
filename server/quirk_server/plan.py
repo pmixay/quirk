@@ -189,14 +189,42 @@ def _bam(ctx: AnalysisContext) -> dict:
     return {"kind": "bam"}
 
 
+#: Folders the file-type check does not enter: dependency, version-control and
+#: build trees with tens of thousands of files, never where a disguised cheat
+#: is kept. Each needs its marker (a path the real tree always has), so an
+#: empty folder with one of these names can't be used to hide files.
+FILE_CHECK_SKIP_DIRS: tuple[tuple[str, str], ...] = (
+    (".git", "HEAD"),
+    (".svn", "wc.db"),
+    (".hg", "store"),
+    ("node_modules", "../package.json"),
+    (".venv", "pyvenv.cfg"),
+    ("venv", "pyvenv.cfg"),
+    ("target", "CACHEDIR.TAG"),
+    ("steamapps", "common"),
+)
+#: The agent reads headers in the order of ``expected``: the classic disguises
+#: (a program or jar named like a picture, song or document) first, archives
+#: next, real executables last (they can only give warnings, and antivirus
+#: scans them on open, which is slow), so a time-limited run checks what
+#: matters most.
+FILE_CHECK_READ_LAST = (".jar", ".zip", ".exe", ".dll")
+FILE_CHECK_TIME_BUDGET_MS = 90_000
+
+
 def _file_check(ctx: AnalysisContext) -> dict:
     expected = [[ext, list(prefixes)] for ext, prefixes in sig.FILE_EXPECTED_MAGIC.items() if prefixes]
+    expected.sort(key=lambda e: FILE_CHECK_READ_LAST.index(e[0]) + 1 if e[0] in FILE_CHECK_READ_LAST else 0)
     return {
         "kind": "file_check",
-        "roots": _user_roots(5) + [{"path": "%APPDATA%\\.minecraft", "max_depth": 3}],
+        # .minecraft first: small, and the folder that matters most if a limit is hit.
+        "roots": [{"path": "%APPDATA%\\.minecraft", "max_depth": 3}] + _user_roots(5),
         "expected": expected,
-        "max_files": 60_000,
+        "max_files": 100_000,
         "max_reported": 2000,
+        "skip_dirs": [{"name": n, "marker": m} for n, m in FILE_CHECK_SKIP_DIRS],
+        "time_budget_ms": FILE_CHECK_TIME_BUDGET_MS,
+        "threads": 6,
     }
 
 

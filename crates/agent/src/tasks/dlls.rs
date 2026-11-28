@@ -24,7 +24,7 @@ pub fn collect(spec: &DllScanSpec, ctx: &TaskCtx) -> Result<DllScanResult, Strin
     let mut walked = 0u32;
     let mut seen_dirs = HashSet::new();
     let mut seen_files = HashSet::new();
-    let nroots = spec.roots.len().max(1);
+    let nroots = spec.roots.len().max(1) as f64;
     'outer: for (ri, root) in spec.roots.iter().enumerate() {
         for dir in fswalk::expand_root(&root.path) {
             if ctx.cancelled() || walked >= max_walk {
@@ -33,8 +33,13 @@ pub fn collect(spec: &DllScanSpec, ctx: &TaskCtx) -> Result<DllScanResult, Strin
             if !seen_dirs.insert(util::norm_path(&dir)) {
                 continue;
             }
-            ctx.set(((ri * 100) / nroots) as u32, format!("checking DLLs in {}", dir.display()));
-            fswalk::walk(&dir, root.max_depth, ctx, |_, _| false, |p, meta| {
+            // Progress within the root from the walk's tree estimate.
+            let label = format!("checking DLLs in {}", dir.display());
+            ctx.set_progress(ri as f64 / nroots, || label.clone());
+            let progress = |frac: f64| ctx.set_progress((ri as f64 + frac) / nroots, || label.clone());
+            fswalk::walk_tree(&dir, root.max_depth, ctx, |_| true, |e| {
+                let Some(meta) = e.metadata() else { return Flow::Continue };
+                let p = &e.path();
                 walked += 1;
                 if walked >= max_walk {
                     res.truncated = true;
@@ -75,7 +80,7 @@ pub fn collect(spec: &DllScanSpec, ctx: &TaskCtx) -> Result<DllScanResult, Strin
                     modified_unix: util::system_time_unix(meta.modified()),
                 });
                 Flow::Continue
-            });
+            }, progress);
         }
     }
     Ok(res)

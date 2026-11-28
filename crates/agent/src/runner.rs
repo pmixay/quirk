@@ -75,6 +75,7 @@ fn lock(s: &Arc<Mutex<Session>>) -> std::sync::MutexGuard<'_, Session> {
 fn run_task(session: &Arc<Mutex<Session>>, task: Task, hb: Duration) -> ClientMsg {
     let ctx = Arc::new(TaskCtx::new());
     ctx.set(0, task.label.clone());
+    ui::plan_weights(&task.weights);
     ui::task_started(task.id, &task.label, task.step, task.total);
     let stop = Arc::new(AtomicBool::new(false));
     let abort_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -92,8 +93,10 @@ fn run_task(session: &Arc<Mutex<Session>>, task: Task, hb: Duration) -> ClientMs
                     ctx.cancel();
                 }
                 let (pct, message, version) = ctx.snapshot();
+                let fraction = ctx.fraction();
                 if version != last_ui {
                     ui::progress(id, &label, pct, &message);
+                    ui::task_fraction(fraction);
                     last_ui = version;
                 }
                 let due = last_sent.elapsed() >= hb / 2;
@@ -102,7 +105,7 @@ fn run_task(session: &Arc<Mutex<Session>>, task: Task, hb: Duration) -> ClientMs
                     continue;
                 }
                 let Ok(mut s) = session.try_lock() else { continue };
-                let reply = s.send(&ClientMsg::Progress { task_id: id, percent: pct, message: message.clone() });
+                let reply = s.send(&ClientMsg::Progress { task_id: id, percent: pct, message: message.clone(), fraction: Some(fraction) });
                 drop(s);
                 last_sent = Instant::now();
                 last_version = version;

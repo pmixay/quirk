@@ -2,7 +2,7 @@
     "use strict";
 
     const app = document.getElementById("app");
-    const S = { me: null, timer: null, clock: null, openKeys: new Set(), closedKeys: new Set(), lastHash: "", tab: null, skew: 0 };
+    const S = { me: null, timer: null, clock: null, openKeys: new Set(), closedKeys: new Set(), lastHash: "", tab: null, skew: 0, eta: null, etaFilter: null };
 
     // ----------------------------------------------------------------- icons
     const ICONS = {
@@ -214,7 +214,9 @@
         try { d = await api("GET", "/api/panel/pins/" + encodeURIComponent(pin)); }
         catch (e) { stopTimers(); app.replaceChildren(h("div", { class: "card" }, h("p", { text: e.message }), h("a", { href: "#/", text: "Back to checks" }))); return; }
         S.skew = d.now - Date.now() / 1000;
-        const hash = JSON.stringify(d, function (k, v) { return (k === "now" || k === "last_seen_at") ? undefined : v; });
+        S.eta = d.eta ? { remaining: d.eta.remaining, at: d.now } : null;
+        if (!d.eta) S.etaFilter = null;
+        const hash = JSON.stringify(d, function (k, v) { return (k === "now" || k === "last_seen_at" || k === "eta") ? undefined : v; });
         const live = LIVE.indexOf(d.status) >= 0 || d.stages.some(function (s) { return s.state === "analyzing"; });
         if (hash !== S.lastHash) {
             S.lastHash = hash;
@@ -225,8 +227,36 @@
         if (live && location.hash === "#/pin/" + pin) S.timer = setTimeout(function () { renderDetail(pin); }, 2500);
     }
 
-    // mode "eta": estimated time until the scan finishes (from progress so far,
-    // never beyond the deadline); mode "deadline": countdown to expires_at.
+    // ETA display filter, the same as the scanner window's (progress.rs
+    // EtaDisplay): counts down like a clock, follows a new estimate only when
+    // it differs by more than 5 % (or 2 s), rises slower than it falls, and
+    // never shows 0:00 while the scan runs.
+    const ETA_RISE_TAU = 10, ETA_FALL_TAU = 4, ETA_FLOOR = 1;
+    function etaShown(model, now) {
+        const f = S.etaFilter;
+        if (typeof model !== "number" || !isFinite(model) || model < 0) model = null;
+        if (!f) {
+            if (model === null) return null;
+            S.etaFilter = { shown: Math.max(model, ETA_FLOOR), last: now };
+            return S.etaFilter.shown;
+        }
+        const dt = Math.min(30, Math.max(0, now - f.last));
+        f.last = now;
+        let next = f.shown - dt;
+        if (model !== null) {
+            const diff = model - next;
+            if (Math.abs(diff) > Math.max(2, 0.05 * Math.abs(next))) {
+                next += diff * (1 - Math.exp(-dt / (diff > 0 ? ETA_RISE_TAU : ETA_FALL_TAU)));
+            }
+        }
+        f.shown = Math.max(next, ETA_FLOOR);
+        return f.shown;
+    }
+
+    // mode "eta": time until the scan finishes, from the server's estimate
+    // (the agent's ETA model: steps weighted by expected duration, blended
+    // with the observed pace), never beyond the deadline; mode "deadline":
+    // countdown to expires_at.
     function timerEl(d, label, mode) {
         const t = h("div", { class: "t" });
         const box = h("div", { class: "timer" }, t, h("div", { class: "l", text: label }));
@@ -235,10 +265,11 @@
             const deadline = d.expires_at - now;
             let left = deadline;
             if (mode === "eta") {
-                const pct = Math.max(0, Math.min(100, d.progress_pct || 0));
-                const elapsed = now - (d.activated_at || now);
-                if (pct < 3 || elapsed < 5) { t.textContent = "…"; box.classList.remove("low"); return; }
-                left = Math.min(deadline, elapsed * (100 - pct) / pct);
+                const e = S.eta;
+                const model = e && typeof e.remaining === "number" ? Math.max(0, e.remaining - (now - e.at)) : null;
+                const shown = etaShown(model, now);
+                if (shown === null) { t.textContent = "…"; box.classList.remove("low"); return; }
+                left = Math.min(deadline, shown);
             }
             t.textContent = mmss(left);
             box.classList.toggle("low", deadline < 180);
@@ -426,6 +457,7 @@
     // ------------------------------------------------------------------ boot
     function route() {
         const m = location.hash.match(/^#\/pin\/([0-9A-Za-z]{6})$/);
+        S.eta = null; S.etaFilter = null;
         if (m) { S.lastHash = ""; S.tab = null; renderDetail(m[1].toUpperCase()); } else renderHome();
     }
 

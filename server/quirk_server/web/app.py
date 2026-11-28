@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .. import auth, embed, pins as P, store
+from .. import auth, embed, eta, pins as P, store
 from ..agent_api import AgentService
 from ..analysis import STAGE_TITLES, AnalysisRunner
 from ..analysis.context import unpack_raw
@@ -415,7 +415,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         results = {r["kind"]: r for r in core.db.query(
             "SELECT kind, task_id, received_at, elapsed_ms, server_ms, error, analysis, analyzed_at FROM results WHERE pin_id = ?",
             (pid,))}
-        sess = core.db.query_one("SELECT task_kind, challenge_state FROM sessions WHERE pin_id = ?", (pid,))
+        sess = core.db.query_one(
+            "SELECT task_kind, challenge_state, plan_index, plan_weights, task_fraction, task_issued_at FROM sessions WHERE pin_id = ?",
+            (pid,))
         stages = []
         for step in PLAN:
             r = results.get(step.kind)
@@ -448,13 +450,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 counts[f["severity"]] = counts.get(f["severity"], 0) + 1
         for f in integrity:
             counts[f["severity"]] += 1
+        now = store.now()
+        running = row["status"] in (P.IN_PROGRESS, P.LOST)
         out = {
             **pin_summary(row),
             "counts": counts,
             "integrity": integrity,
             "stages": stages,
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
-            "now": store.now(),
+            # Remaining seconds at `now` from the same model as the agent's ETA.
+            "eta": eta.scan_eta(core.db, row, sess, [s.kind for s in PLAN], now) if running else None,
+            "now": now,
         }
         if user.is_admin:
             out["debug"] = {**debug_info(row), "challenge": sess["challenge_state"] if sess else None}
