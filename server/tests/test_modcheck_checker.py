@@ -722,3 +722,231 @@ def test_modrinth_verified_banned_utility_is_info(env):
     rep = env.run(raw_of(k))
     (f,) = findings(rep, "mods.policy")
     assert f.severity == "warning"
+
+
+# ---------------------------------------------------------------------------
+# jar-in-jar (docs/nested-jars.md)
+# ---------------------------------------------------------------------------
+
+
+def node(chain: list[str], tag: str | None = None, *, meta: dict | None = None, samples: list[str] | None = None,
+         duplicate: bool = False, skipped: str | None = None, zip_ok: bool = True) -> dict:
+    """A ``NestedArchive`` record as the agent reports it."""
+    tag = tag or chain[-1]
+    m = {"name": None, "version": None, "mod_id": None, "loader": "Fabric", "authors": [], "description": None,
+         "main_class": None, "sources": ["fabric.mod.json"]}
+    m.update(meta or {})
+    hashed = skipped is None
+    return {
+        "chain": chain,
+        "size": 40_000,
+        "compressed_size": 38_000,
+        "md5": md5(tag) if hashed else None,
+        "sha1": h1(tag) if hashed else None,
+        "sha512": h512(tag) if hashed else None,
+        "zip_ok": zip_ok,
+        "meta": {} if duplicate else m,
+        "entry_count": 0 if duplicate else 30,
+        "class_count": 0 if duplicate else 20,
+        "entry_samples": [] if duplicate else (samples or []),
+        "nested_jars": [],
+        "duplicate": duplicate,
+        "skipped": skipped,
+    }
+
+
+def with_nested(top: dict, *nodes: dict, zip_findings: list[dict] | None = None) -> dict:
+    top["nested"] = list(nodes)
+    top["nested_jars"] = [{"name": n["chain"][0], "size": n["size"]} for n in nodes if len(n["chain"]) == 1]
+    top["zip_findings"] = zip_findings or []
+    return top
+
+
+def zf(kind: str, chain: list[str] | None = None, detail: str = "evidence", count: int = 1) -> dict:
+    return {"kind": kind, "chain": chain or [], "detail": detail, "count": count, "bytes": 0}
+
+
+LIB = "META-INF/jars/lib.jar"
+CHEAT = "META-INF/jars/cheat.jar"
+
+
+def test_cheat_hidden_two_levels_deep_detects_with_its_chain(env):
+    top = with_nested(
+        jar("innocent-1.0.jar", "inno", meta={"name": "Innocent", "mod_id": "innocent"}),
+        node([LIB], "lib", meta={"name": "Innocent Lib", "mod_id": "innocentlib"}),
+        node([LIB, CHEAT], "cheat", meta={"name": "Utility", "mod_id": "utility"},
+             samples=["meteordevelopment/meteorclient/MeteorClient.class"]),
+    )
+    rep = env.run(raw_of(top))
+    (f,) = findings(rep, severity="detect")
+    assert f.title == "Cheat client code: Meteor Client" and f.category == "mods.package"
+    assert f"innocent-1.0.jar > {LIB} > {CHEAT}" in f.detail
+    assert "Nested 2 levels deep: innocent-1.0.jar > lib.jar > cheat.jar" in f.detail
+    assert h512("cheat") in f.detail
+    assert stats(rep)["Cheats"] == 1 and stats(rep)["Jars scanned"] == 1 and stats(rep)["Nested jars"] == 2
+    assert all_jars(rep, "innocent-1.0.jar")["Nested"] == "2: 1 cheat, 1 unknown"
+    rows = table(rep, "Jars inside jars")
+    assert rows[0][:3] == ["innocent-1.0.jar", f"{LIB} > {CHEAT}", "cheat"]
+    (row,) = table(rep, "Cheats")
+    assert row[0] == "cheat.jar" and row[6].endswith(f"> {LIB} > {CHEAT}")
+    # nested jars are looked up on Modrinth too, one batch per depth (a verified
+    # container would have spared its children the lookup)
+    assert [c["body"]["hashes"] for c in env.fake.lookups] == [[h512("inno")], [h512("lib")], [h512("cheat")]]
+    # nested jars never land in the top-level unknown table
+    assert [r[0] for r in table(rep, "Unknown mods")] == ["innocent-1.0.jar"]
+
+
+def test_nested_jars_of_a_verified_jar_stay_quiet_and_are_not_looked_up(env):
+    names = [f"fabric-{m}-1.0.{i}.jar" for i, m in enumerate(["api-base", "networking-api-v1", "rendering-v1", "resource-loader-v0"] * 10)]
+    nodes = [node([f"META-INF/jars/{n}"], f"fapi{i}", meta={"name": n[:-4], "mod_id": n[:-4]}) for i, n in enumerate(names)]
+    top = with_nested(jar("fabric-api-0.92.0+1.20.1.jar", "fapi", meta={"name": "Fabric API", "mod_id": "fabric-api"}), *nodes)
+    env.fake.add(top["sha512"], "P7dR8mSH", "fabric-api", "Fabric API", "0.92.0+1.20.1")
+    rep = env.run(raw_of(top))
+    assert rep.findings == []
+    assert [c["body"]["hashes"] for c in env.fake.lookups] == [[top["sha512"]]]  # nested inherit, no lookup
+    (row,) = table(rep, "Jars inside jars")
+    assert row[1].startswith("40 nested jars: ") and row[2] == "clean" and row[4] == f"with {top['name']}"
+    assert all_jars(rep, top["name"])["Nested"] == "40: 40 clean"
+    assert stats(rep)["Clean (Modrinth)"] == 1 and stats(rep)["Nested jars (distinct)"] == 40
+
+    # an unknown top-level jar: its nested jars are checked on their own, still quiet
+    k = with_nested(jar("somemod-1.0.jar", "smod", meta={"name": "Some Mod", "mod_id": "somemod"}),
+                    node(["META-INF/jars/mixinextras-fabric-0.3.5.jar"], "mixx", meta={"name": "MixinExtras", "mod_id": "mixinextras"}))
+    rep = env.run(raw_of(k))
+    assert all(f.severity == "info" for f in rep.findings)
+    assert table(rep, "Jars inside jars")[0][2] == "unknown"
+
+
+def test_cheat_code_inside_a_verified_jar_still_detects(env):
+    top = with_nested(
+        jar("legit-2.0.jar", "legit", meta={"name": "Legit", "mod_id": "legit"}),
+        node([CHEAT], "wurst", samples=["net/wurstclient/WurstClient.class"]),
+        node(["META-INF/jars/nursultan-skins.jar"], "nsk", meta={"name": "Nursultan Skins", "mod_id": "nursultanskins"}),
+    )
+    env.fake.add(top["sha512"], "LEGITPRJ", "legit", "Legit")
+    rep = env.run(raw_of(top))
+    (d,) = findings(rep, severity="detect")
+    assert d.title == "Cheat client code: Wurst" and CHEAT in d.detail
+    assert "outer jar: exact file published on Modrinth" in d.detail
+    # name-only hit inside a verified jar: one level lower, like a Modrinth-verified file
+    (w,) = findings(rep, "mods.name", "warning")
+    assert w.title == "Possible cheat client: Nursultan" and "jar containing it is verified" in w.detail
+
+
+def test_nested_file_name_alone_is_judged_like_a_top_level_file_name(env):
+    top = with_nested(jar("pack-1.0.jar", "pack", meta={"name": "Pack", "mod_id": "pack"}),
+                      node(["META-INF/jars/meteor-client.jar"], "mc", meta={}))
+    rep = env.run(raw_of(top))
+    (w,) = findings(rep, severity="warning")
+    assert w.title == "Possible cheat client: Meteor Client"
+    assert "meteor-client.jar" in w.detail
+    # the parent's own "embedded jar name" rule does not report it a second time
+    assert len([f for f in rep.findings if f.severity != "info"]) == 1
+
+    # an older agent (names only): the parent's embedded-jar rule still applies
+    old = jar("pack-1.0.jar", "pack2", meta={"name": "Pack", "mod_id": "pack"}, nested=[("META-INF/jars/meteor-client.jar", 50_000)])
+    rep = env.run(raw_of(old))
+    (w,) = findings(rep, severity="warning")
+    assert "embedded jar 'meteor-client'" in w.detail
+
+
+def test_duplicate_nested_reports_are_expanded_for_every_container(env):
+    full = with_nested(jar("first.jar", "first", meta={"name": "First", "mod_id": "first"}),
+                       node([LIB], "sharedlib", meta={"name": "Shared", "mod_id": "shared"}),
+                       node([LIB, CHEAT], "hidden", samples=["net/wurstclient/WurstClient.class"]))
+    dup = with_nested(jar("second.jar", "second", meta={"name": "Second", "mod_id": "second"}),
+                      node(["META-INF/jarjar/shared.jar"], "sharedlib", duplicate=True))
+    rep = env.run(raw_of(full, dup))
+    (d,) = findings(rep, severity="detect")
+    assert f"first.jar > {LIB} > {CHEAT}" in d.detail
+    assert f"second.jar > META-INF/jarjar/shared.jar > {CHEAT}" in d.detail
+    assert all_jars(rep, "second.jar")["Nested"] == "2: 1 cheat, 1 unknown"
+    assert stats(rep)["Nested jars"] == 4 and stats(rep)["Nested jars (distinct)"] == 2
+
+
+def test_nested_results_are_cached_by_hash(env):
+    top = with_nested(jar("outer.jar", "outer", meta={"name": "Outer", "mod_id": "outer"}),
+                      node([LIB], "cachedlib", meta={"name": "Cached Lib", "mod_id": "cachedlib"}))
+    env.run(raw_of(top))
+    entry = env.checker.cache.get(h512("cachedlib"))
+    assert entry is not None and entry.rules_version == rules.RULESET_VERSION and entry.content is not None
+    lookups = len(env.fake.lookups)
+    env.run(raw_of(dict(top, path=r"D:\other\mods\outer.jar")))
+    assert len(env.fake.lookups) == lookups  # both answers came from the cache
+
+
+def test_skipped_and_broken_nested_archives_are_table_notes(env):
+    top = with_nested(
+        jar("odd.jar", "odd", meta={"name": "Odd", "mod_id": "odd"}),
+        node(["META-INF/jars/notazip.jar"], "naz", zip_ok=False, meta={}),
+        node(["META-INF/jars/big.jar"], skipped="larger than the size cap"),
+        node(["META-INF/jars/enc.jar"], skipped="encrypted"),
+    )
+    rep = env.run(raw_of(top))
+    assert all(f.severity == "info" for f in rep.findings)
+    assert not findings(rep, "mods.structure")
+    rows = table(rep, "Jars inside jars")
+    skipped = next(r for r in rows if r[2] == "not inspected")
+    assert skipped[1].startswith("2 not inspected") and "encrypted" in skipped[8]
+    assert all_jars(rep, "odd.jar")["Nested"] == "3: 1 unknown, 2 not inspected"
+
+
+def test_malformed_nested_records_are_ignored(env):
+    top = jar("weird.jar", "weird", meta={"name": "Weird", "mod_id": "weird"})
+    top["nested"] = [None, 5, {}, {"chain": 5}, {"chain": ["x.jar"], "sha512": "zz"}, {"chain": [], "sha512": h512("a")},
+                     node(["ok.jar"], "okn")]
+    top["zip_findings"] = [None, {"kind": 5}, zf("overlapping_entries")]
+    top["nested_stats"] = "nope"
+    rep = env.run(raw_of(top))
+    assert stats(rep)["Nested jars"] == 1
+    assert findings(rep, "mods.bomb")[0].severity == "detect"
+
+
+def test_zip_bomb_levels_depend_on_location(env):
+    mods = r"C:\Users\p\AppData\Roaming\.minecraft\mods"
+    down = r"C:\Users\p\Downloads"
+    over = with_nested(jar("bomb.jar", "b1", folder=mods, meta={}), zip_findings=[zf("overlapping_entries", detail="1000 entries share bytes")])
+    rep = env.run(raw_of(over))
+    (f,) = findings(rep, "mods.bomb")
+    assert f.severity == "detect" and f.title == "Zip bomb in a jar: overlapping entries"
+    assert "1000 entries share bytes (in the jar itself)" in f.detail and "anti-forensics" in f.detail
+    assert status_of(rep, "bomb.jar") == "cheat"
+
+    elsewhere = with_nested(jar("bomb.jar", "b2", folder=down, meta={}), zip_findings=[zf("overlapping_entries")])
+    rep = env.run(raw_of(elsewhere))
+    (f,) = findings(rep, "mods.bomb")
+    assert f.severity == "warning" and "outside the game folders" in f.detail
+
+    quine = with_nested(jar("q.jar", "q1", folder=mods, meta={}), zip_findings=[zf("recursive_archive", [LIB, "r.zip"])])
+    rep = env.run(raw_of(quine))
+    (f,) = findings(rep, "mods.bomb")
+    assert f.severity == "detect" and f.title == "Zip bomb in a jar: archive contains itself"
+    assert f"(in {LIB} > r.zip)" in f.detail
+
+    fan = with_nested(jar("42.jar", "f1", folder=mods, meta={}), zip_findings=[zf("duplicate_fanout", count=16)])
+    assert findings(env.run(raw_of(fan)), "mods.bomb")[0].title == "Zip bomb in a jar: recursive copies (42.zip style)"
+
+    # anti-analysis tricks: warning in a game folder, info elsewhere
+    hdr = with_nested(jar("h.jar", "h1", folder=mods, meta={}), zip_findings=[zf("header_mismatch")])
+    (f,) = findings(env.run(raw_of(hdr)), "mods.bomb")
+    assert f.severity == "warning" and f.title == "Jar zip headers contradict each other"
+    hdr2 = with_nested(jar("h.jar", "h2", folder=down, meta={}), zip_findings=[zf("hidden_local_entries")])
+    (f,) = findings(env.run(raw_of(hdr2)), "mods.bomb")
+    assert f.severity == "info" and f.title == "Unusual zip structures in jars (1)"
+
+    # notes and budget stops never raise anything above info
+    calm = with_nested(jar("big-modpack-mod.jar", "calm", folder=mods, meta={"name": "Big", "mod_id": "big"}),
+                       zip_findings=[zf("duplicate_names", count=3), zf("budget_bytes", [LIB], "512.0 MiB decompressed")])
+    rep = env.run(raw_of(calm))
+    assert rep.max_severity == "info"
+    assert not findings(rep, "mods.bomb")
+    (f,) = findings(rep, "mods.scan")
+    assert f.title == "Jar-in-jar check stopped early (1)" and "512.0 MiB" in f.detail
+    levels = {r[2]: r[3] for r in table(rep, "Zip structure")}
+    assert levels == {"duplicate entry names": "note", "decompressed-bytes budget": "budget"}
+
+    # a verified file keeps the evidence as info only
+    pub = with_nested(jar("pub.jar", "pub1", folder=mods, meta={"name": "Pub", "mod_id": "pub"}), zip_findings=[zf("overlapping_entries")])
+    env.fake.add(pub["sha512"], "PUBPROJ1", "pub", "Pub")
+    rep = env.run(raw_of(pub))
+    assert rep.max_severity == "info" and status_of(rep, "pub.jar") == "clean"

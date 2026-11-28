@@ -1,5 +1,6 @@
 //! Finds .jar files (and archives containing jars) and extracts raw facts:
-//! hashes, loader metadata, hinted entry names, nested jars.
+//! hashes, loader metadata, hinted entry names, nested jars (analysed at any
+//! depth by [`super::ziptree`]).
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -9,14 +10,15 @@ use std::time::Duration;
 
 use quirk_proto::msg::{ArchiveInfo, JarInfo, JarMeta, ModScanResult, ModScanSpec, NestedJar};
 
+use super::ziptree::{self, ScanState, MAX_NESTED};
 use crate::fswalk::{self, Flow};
 use crate::progress::TaskCtx;
 use crate::util;
 
-const MAX_META_BYTES: u64 = 1 << 20;
-const MAX_NESTED: usize = 64;
 const MAX_ARCHIVES: usize = 500;
 const MAX_ARCHIVE_SCAN: u64 = 2 << 30;
+/// Archives in user folders are only listed; refuse absurd central directories.
+const MAX_ARCHIVE_ENTRIES: u64 = 1_000_000;
 
 pub fn collect(spec: &ModScanSpec, ctx: &TaskCtx) -> Result<ModScanResult, String> {
     let mut res = ModScanResult::default();
@@ -89,12 +91,14 @@ pub fn collect(spec: &ModScanSpec, ctx: &TaskCtx) -> Result<ModScanResult, Strin
     }
 
     let total = (jars.len() + archives.len()).max(1) as u64;
+    let mut state = ScanState::default();
+    let cancelled = || ctx.cancelled();
     for (i, (path, size)) in jars.iter().enumerate() {
         if ctx.cancelled() {
             break;
         }
         ctx.set_fraction(i as u64, total, || format!("checking mod {}", file_name(path)));
-        res.jars.push(analyze_jar(path, *size, spec));
+        res.jars.push(analyze_jar(path, *size, spec, &mut state, &cancelled));
     }
 
     res.archives_total = archives.len() as u32;
@@ -133,7 +137,7 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-pub fn analyze_jar(path: &Path, size: u64, spec: &ModScanSpec) -> JarInfo {
+pub fn analyze_jar(path: &Path, size: u64, spec: &ModScanSpec, state: &mut ScanState, cancelled: &dyn Fn() -> bool) -> JarInfo {
     let meta_fs = std::fs::metadata(path).ok();
     let mut info = JarInfo {
         path: util::path_string(path),
@@ -151,12 +155,7 @@ pub fn analyze_jar(path: &Path, size: u64, spec: &ModScanSpec) -> JarInfo {
         }
     }
     let hints: Vec<String> = spec.entry_hints.iter().map(|h| h.to_lowercase()).filter(|h| !h.is_empty()).collect();
-    if let Ok(f) = File::open(path) {
-        if let Ok(mut zip) = zip::ZipArchive::new(BufReader::new(f)) {
-            info.zip_ok = true;
-            inspect_zip(&mut zip, &mut info, spec, &hints);
-        }
-    }
+    ziptree::inspect_top(path, &mut info, spec, &hints, state, cancelled);
     info
 }
 
@@ -179,55 +178,8 @@ fn hash_file(path: &Path) -> std::io::Result<(String, String, String)> {
     Ok((hex::encode(a.finalize()), hex::encode(b.finalize()), hex::encode(c.finalize())))
 }
 
-fn read_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
-    let idx = zip.index_for_name(name)?;
-    let entry = zip.by_index(idx).ok()?;
-    let mut buf = Vec::new();
-    entry.take(MAX_META_BYTES).read_to_end(&mut buf).ok()?;
-    let s = String::from_utf8_lossy(&buf).into_owned();
-    Some(s.trim_start_matches('\u{feff}').to_string())
-}
-
-fn inspect_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, info: &mut JarInfo, spec: &ModScanSpec, hints: &[String]) {
-    info.entry_count = zip.len() as u32;
-    let max_samples = spec.max_entry_samples as usize;
-    let mut names: Vec<String> = Vec::new();
-    // Matches per hint, so one noisy hint (hundreds of xaero classes) can't
-    // push an injected cheat package out of the sample.
-    let mut per_hint: Vec<Vec<String>> = vec![Vec::new(); hints.len()];
-    for i in 0..zip.len() {
-        let Ok(e) = zip.by_index_raw(i) else { continue };
-        let name = entry_name(&e);
-        let size = e.size();
-        drop(e);
-        let lower = name.to_lowercase();
-        if lower.ends_with(".class") {
-            info.class_count += 1;
-        }
-        if lower.ends_with(".jar") && size >= spec.nested_jar_min_size && info.nested_jars.len() < MAX_NESTED {
-            info.nested_jars.push(NestedJar { name: name.clone(), size });
-        }
-        if let Some(h) = hints.iter().position(|h| lower.contains(h.as_str())) {
-            if per_hint[h].len() < max_samples {
-                per_hint[h].push(name.clone());
-            }
-        }
-        if is_meta_candidate(&lower) {
-            names.push(name);
-        }
-    }
-    info.entry_samples = round_robin(per_hint, max_samples);
-    info.meta = read_metadata(zip, &names);
-}
-
-/// Entry name; names zip can't decode (bad UTF-8 / code page) are kept
-/// lossily instead of being dropped, so obfuscated jars still get inspected.
-fn entry_name<R: Read>(e: &zip::read::ZipFile<'_, R>) -> String {
-    e.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(e.name_raw()).into_owned())
-}
-
 /// Takes one match per hint in turn until `max` samples are collected.
-fn round_robin(per_hint: Vec<Vec<String>>, max: usize) -> Vec<String> {
+pub(crate) fn round_robin(per_hint: Vec<Vec<String>>, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut iters: Vec<_> = per_hint.into_iter().map(|v| v.into_iter()).collect();
     while out.len() < max {
@@ -248,7 +200,7 @@ fn round_robin(per_hint: Vec<Vec<String>>, max: usize) -> Vec<String> {
     out
 }
 
-fn is_meta_candidate(lower: &str) -> bool {
+pub(crate) fn is_meta_candidate(lower: &str) -> bool {
     matches!(lower, "fabric.mod.json" | "quilt.mod.json" | "mcmod.info" | "meta-inf/manifest.mf")
         || lower.ends_with("mods.toml")
 }
@@ -270,12 +222,14 @@ fn parse_json_lenient(s: &str) -> Option<serde_json::Value> {
 
 /// Reads loader metadata with the same precedence as the old checker:
 /// fabric → quilt → forge/neoforge mods.toml → mcmod.info → MANIFEST.MF.
-pub fn read_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, names: &[String]) -> JarMeta {
+/// `names` are the archive's metadata candidates, `read_entry` returns one
+/// entry's text.
+pub fn read_metadata(names: &[String], read_entry: &mut dyn FnMut(&str) -> Option<String>) -> JarMeta {
     let mut m = JarMeta::default();
     let find = |want: &str| names.iter().find(|n| n.eq_ignore_ascii_case(want)).cloned();
 
     if let Some(n) = find("fabric.mod.json") {
-        if let Some(v) = read_entry(zip, &n).and_then(|s| parse_json_lenient(&s)) {
+        if let Some(v) = read_entry(&n).and_then(|s| parse_json_lenient(&s)) {
             m.name = v.get("name").and_then(json_str);
             m.version = v.get("version").and_then(json_str);
             m.mod_id = v.get("id").and_then(json_str);
@@ -292,7 +246,7 @@ pub fn read_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name
         }
     }
     if let Some(n) = find("quilt.mod.json") {
-        if let Some(v) = read_entry(zip, &n).and_then(|s| parse_json_lenient(&s)) {
+        if let Some(v) = read_entry(&n).and_then(|s| parse_json_lenient(&s)) {
             let ql = v.get("quilt_loader");
             let md = ql.and_then(|q| q.get("metadata"));
             if m.name.is_none() {
@@ -315,7 +269,7 @@ pub fn read_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name
         .or_else(|| find("META-INF/neoforge.mods.toml"))
         .or_else(|| names.iter().find(|n| n.to_lowercase().ends_with("mods.toml")).cloned());
     if let Some(n) = toml_name {
-        if let Some(t) = read_entry(zip, &n) {
+        if let Some(t) = read_entry(&n) {
             let (id, display, version) = parse_mods_toml(&t);
             if m.name.is_none() {
                 m.name = display;
@@ -333,7 +287,7 @@ pub fn read_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name
         }
     }
     if let Some(n) = find("mcmod.info") {
-        if let Some(v) = read_entry(zip, &n).and_then(|s| parse_json_lenient(&s)) {
+        if let Some(v) = read_entry(&n).and_then(|s| parse_json_lenient(&s)) {
             let first = v
                 .as_array()
                 .and_then(|a| a.first().cloned())
@@ -359,7 +313,7 @@ pub fn read_metadata<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name
         }
     }
     if let Some(n) = find("META-INF/MANIFEST.MF") {
-        if let Some(mf) = read_entry(zip, &n) {
+        if let Some(mf) = read_entry(&n) {
             let attrs = parse_manifest(&mf);
             let get = |k: &str| attrs.iter().find(|(a, _)| a.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
             if m.name.is_none() {
@@ -443,12 +397,15 @@ pub fn parse_manifest(mf: &str) -> Vec<(String, String)> {
 }
 
 fn list_zip_jars(path: &Path, min: u64) -> Result<Vec<NestedJar>, String> {
+    if ziptree::declared_entries(path).is_some_and(|n| n > MAX_ARCHIVE_ENTRIES) {
+        return Err("zip: implausible number of entries (not listed)".into());
+    }
     let f = File::open(path).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| format!("zip: {e}"))?;
+    let zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|e| format!("zip: {e}"))?;
     let mut out = Vec::new();
     for i in 0..zip.len() {
-        let Ok(e) = zip.by_index_raw(i) else { continue };
-        let name = entry_name(&e);
+        let Ok(e) = zip.by_index_data(i) else { continue };
+        let name = ziptree::entry_name(&e);
         if name.to_lowercase().ends_with(".jar") && e.size() >= min {
             out.push(NestedJar { name, size: e.size() });
             if out.len() >= MAX_NESTED {
@@ -577,6 +534,7 @@ mod tests {
             max_entry_samples: 8,
             nested_jar_min_size: 10,
             scan_archives: true,
+            nested: Default::default(),
         }
     }
 

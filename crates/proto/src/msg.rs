@@ -509,6 +509,74 @@ pub struct ModScanSpec {
     pub max_entry_samples: u32,
     pub nested_jar_min_size: u64,
     pub scan_archives: bool,
+    /// Jar-in-jar analysis and zip-bomb budgets. Absent (older server): the
+    /// agent's built-in defaults. Boxed to keep `TaskSpec` small.
+    #[serde(default)]
+    pub nested: Box<NestedScanSpec>,
+}
+
+/// Recursive analysis of archives inside jars. Every budget is per top-level
+/// jar and covers all depths; reaching one stops descending (the agent
+/// reports what it skipped), it never fails the scan.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NestedScanSpec {
+    pub enabled: bool,
+    /// Last-resort safety net (recursion is caught by content hash first).
+    pub max_depth: u32,
+    /// Decompressed bytes across all depths.
+    pub max_total_bytes: u64,
+    /// Decompressed bytes of one nested archive or metadata file.
+    pub max_entry_bytes: u64,
+    /// Central-directory entries across all depths / in one archive.
+    pub max_total_entries: u64,
+    pub max_archive_entries: u64,
+    /// Nested archives inspected (or reported as duplicates).
+    pub max_archives: u32,
+    pub jar_time_ms: u64,
+    /// Nested-analysis time across the whole scan.
+    pub scan_time_ms: u64,
+    /// Nested archives reported across the whole scan.
+    pub scan_max_nodes: u32,
+    /// Measured inflation counts as a bomb only at this size *and* ratio.
+    pub ratio_min_bytes: u64,
+    pub ratio_max: u32,
+    /// Declared (not decompressed) sizes: one entry, and the archive total
+    /// (ratio against the archive size).
+    pub declared_entry_min: u64,
+    pub declared_total_min: u64,
+    pub declared_total_ratio: u32,
+    /// Identical nested archives in one archive counted as a 42.zip-style fan-out.
+    pub fanout_min: u32,
+    /// Lower-case entry name suffixes opened as nested archives.
+    pub extensions: Vec<String>,
+}
+
+impl Default for NestedScanSpec {
+    /// Tuned against real mods (docs/nested-jars.md): the largest real values
+    /// are depth 3, 122 nested jars, 101 MB decompressed in total, a 53.8 MB
+    /// nested jar, 13.3k entries in one archive and 26k in one tree.
+    fn default() -> Self {
+        NestedScanSpec {
+            enabled: true,
+            max_depth: 16,
+            max_total_bytes: 512 << 20,
+            max_entry_bytes: 192 << 20,
+            max_total_entries: 400_000,
+            max_archive_entries: 200_000,
+            max_archives: 2000,
+            jar_time_ms: 30_000,
+            scan_time_ms: 300_000,
+            scan_max_nodes: 50_000,
+            ratio_min_bytes: 64 << 20,
+            ratio_max: 100,
+            declared_entry_min: 512 << 20,
+            declared_total_min: 2 << 30,
+            declared_total_ratio: 50,
+            fanout_min: 8,
+            extensions: vec![".jar".into(), ".zip".into(), ".litemod".into()],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -538,6 +606,71 @@ pub struct JarInfo {
     pub class_count: u32,
     pub entry_samples: Vec<String>,
     pub nested_jars: Vec<NestedJar>,
+    /// Archives inside this jar at any depth, parents before children.
+    #[serde(default)]
+    pub nested: Vec<NestedArchive>,
+    /// Zip-bomb / structure evidence for this jar and its nested archives.
+    #[serde(default)]
+    pub zip_findings: Vec<ZipFinding>,
+    /// Budget use of the nested analysis (None: not run).
+    #[serde(default)]
+    pub nested_stats: Option<NestedStats>,
+}
+
+/// One archive found inside a top-level jar (at any depth).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NestedArchive {
+    /// Entry names from the top-level jar down to this archive, e.g.
+    /// `["META-INF/jars/lib.jar", "META-INF/jars/inner.jar"]`.
+    pub chain: Vec<String>,
+    /// Decompressed size (bytes actually read).
+    pub size: u64,
+    pub compressed_size: u64,
+    pub md5: Option<String>,
+    pub sha1: Option<String>,
+    pub sha512: Option<String>,
+    pub zip_ok: bool,
+    pub meta: JarMeta,
+    pub entry_count: u32,
+    pub class_count: u32,
+    pub entry_samples: Vec<String>,
+    pub nested_jars: Vec<NestedJar>,
+    /// Same content as an archive reported earlier in this scan (by
+    /// `sha512`): details and children are not repeated.
+    pub duplicate: bool,
+    /// Why the archive was not (fully) inspected.
+    pub skipped: Option<String>,
+}
+
+/// Evidence about a zip structure (`chain` empty: the top-level jar itself).
+/// Kinds: `overlapping_entries`, `recursive_archive`, `duplicate_fanout`,
+/// `hidden_local_entries`, `header_mismatch`, `inflate_ratio`,
+/// `declared_entry`, `declared_total`, `declared_impossible`,
+/// `entry_count_mismatch`, `too_many_entries`, `deep_nesting`,
+/// `duplicate_names`, `crc_mismatch`, and budget stops `budget_bytes`,
+/// `budget_entries`, `budget_archives`, `budget_time`, `budget_nodes`,
+/// `entry_too_large`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ZipFinding {
+    pub kind: String,
+    pub chain: Vec<String>,
+    pub detail: String,
+    pub count: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NestedStats {
+    /// Nested archives inspected / reported as duplicates.
+    pub archives: u32,
+    pub duplicates: u32,
+    pub bytes: u64,
+    pub entries: u64,
+    pub max_depth: u32,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -972,6 +1105,28 @@ mod tests {
         let big = ClientMsg::Log { level: "info".into(), message: "x".repeat(10_000) };
         let bytes = encode(&big);
         assert!(decode::<ClientMsg>(&bytes, 1000).is_err());
+    }
+
+    #[test]
+    fn mod_scan_structures_are_backward_compatible() {
+        // a spec from a server that predates jar-in-jar analysis
+        let old = r#"{"roots":[],"exclude_prefixes":[],"exclude_folder_names":[],"exclude_path_substrings":[],
+            "min_size":1000,"max_jars":3000,"max_hash_bytes":0,"entry_hints":[],"max_entry_samples":64,
+            "nested_jar_min_size":10000,"scan_archives":true}"#;
+        let spec: ModScanSpec = serde_json::from_str(old).unwrap();
+        assert!(spec.nested.enabled && spec.nested.max_depth == 16 && spec.nested.fanout_min == 8);
+        // a partial nested block keeps the defaults for the rest
+        let partial: NestedScanSpec = serde_json::from_str(r#"{"max_depth":4}"#).unwrap();
+        assert_eq!((partial.max_depth, partial.max_total_bytes), (4, 512 << 20));
+        // a result from an older agent
+        let jar = r#"{"path":"a","name":"a","size":1,"modified_unix":null,"created_unix":null,"md5":null,"sha1":null,
+            "sha512":null,"zip_ok":true,"meta":{"name":null,"version":null,"mod_id":null,"loader":null,"authors":[],
+            "description":null,"main_class":null,"sources":[]},"entry_count":0,"class_count":0,"entry_samples":[],
+            "nested_jars":[]}"#;
+        let info: JarInfo = serde_json::from_str(jar).unwrap();
+        assert!(info.nested.is_empty() && info.zip_findings.is_empty() && info.nested_stats.is_none());
+        let node: NestedArchive = serde_json::from_str(r#"{"chain":["x.jar"]}"#).unwrap();
+        assert_eq!(node.chain, vec!["x.jar"]);
     }
 
     #[test]

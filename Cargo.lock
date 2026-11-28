@@ -539,6 +539,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "embed-resource",
+ "flate2",
  "hex",
  "md-5",
  "quirk-proto",

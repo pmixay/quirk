@@ -95,8 +95,17 @@ def test_spec_fields_and_caps():
     expected = {
         "kind", "roots", "exclude_prefixes", "exclude_folder_names", "exclude_path_substrings", "min_size",
         "max_jars", "max_hash_bytes", "entry_hints", "max_entry_samples", "nested_jar_min_size", "scan_archives",
+        "nested",
     }
     assert set(spec) == expected
+    # NestedScanSpec in crates/proto/src/msg.rs (field names must match)
+    assert set(spec["nested"]) == {
+        "enabled", "max_depth", "max_total_bytes", "max_entry_bytes", "max_total_entries", "max_archive_entries",
+        "max_archives", "jar_time_ms", "scan_time_ms", "scan_max_nodes", "ratio_min_bytes", "ratio_max",
+        "declared_entry_min", "declared_total_min", "declared_total_ratio", "fanout_min", "extensions",
+    }
+    assert spec["nested"]["enabled"] is True and spec["nested"]["max_depth"] >= 8
+    assert ".jar" in spec["nested"]["extensions"]
     assert spec["min_size"] == 1000
     assert spec["max_jars"] == 3000
     assert spec["nested_jar_min_size"] == 10_000

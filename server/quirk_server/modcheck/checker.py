@@ -26,6 +26,18 @@ following docs/modcheck-fp-analysis.md:
 7. per-path heuristics (never cached): file named exactly like a popular mod
    while its metadata is unrelated (impersonation), file name unrelated to the
    metadata (name mismatch), ``.jar.jar``.
+
+Jars inside jars (docs/nested-jars.md): the agent opens nested archives at any
+depth and reports each one like a jar (hashes, metadata, entry samples). Every
+nested jar runs through the same pipeline and shares groups and cache entries
+with identical files elsewhere; findings carry the chain
+(``innocent.jar > META-INF/jars/lib.jar > cheat.jar``). A nested jar whose
+container is verified (hash DB ``normal``, Modrinth ``found``, moderator
+``clean``) is checked like a Modrinth-verified file: it is not looked up,
+name hits drop one level and file-name heuristics are skipped, but cheat code
+still detects. Zip-bomb evidence from the agent (overlapping entries, zip
+quines, 42.zip-style fan-out, header tricks, budget stops) becomes the
+``bomb`` family, rated by where the jar lies (:data:`rules.BOMB_LEVELS`).
 """
 
 from __future__ import annotations
@@ -70,7 +82,9 @@ INFO, WARNING, DETECT = rules.INFO, rules.WARNING, rules.DETECT
 H = rules.HEURISTIC_LEVELS
 
 # Families -> finding category "mods.<family>".
-FAMILY_ORDER = ("override", "hashdb", "package", "name", "heuristic", "spoof", "structure", "rename", "archive", "policy")
+FAMILY_ORDER = (
+    "override", "hashdb", "package", "name", "heuristic", "bomb", "spoof", "structure", "rename", "archive", "policy",
+)
 INFO_TITLES = {
     "package": "Cheat-related names in jar contents",
     "name": "Names resembling cheat clients or restricted mods",
@@ -80,6 +94,7 @@ INFO_TITLES = {
     "rename": "Jar names that differ from their metadata",
     "archive": "Archives with jars named like cheats or restricted mods",
     "policy": "Mods some servers restrict",
+    "bomb": "Unusual zip structures in jars",
 }
 FIELD_LABELS = {
     "mod_id": "mod id",
@@ -98,6 +113,17 @@ VERIFIED_HASHDB = " (file is verified clean by the hash DB)"
 #: Genuine release of a mod that counts as a cheat anyway.
 GENUINE_CHEAT_MOD = " (genuine release of this mod, it still counts as a cheat)"
 VERIFIED_MODRINTH = " (exact file published on Modrinth)"
+#: Nested jar verified through the jar that contains it.
+VERIFIED_PARENT = " (inside a verified jar)"
+#: Display separator between the levels of a jar-in-jar chain.
+CHAIN_SEP = " > "
+#: Nested archives taken per top-level jar / per scan (agent caps are higher;
+#: these bound the server's work on a malformed result).
+MAX_NESTED_PER_JAR = 3000
+MAX_NESTED_TOTAL = 30_000
+MAX_CHAIN = 64
+#: Rows of the nested-jar table.
+NESTED_TABLE_CAP = 400
 FOLDER_IGNORE = {"mods", "mod", "versions", "downloads", "desktop", "documents", ".minecraft", "minecraft", "game"}
 
 
@@ -143,6 +169,17 @@ class Signal:
 
 
 @dataclass(slots=True)
+class ZipEvidence:
+    """Zip-structure evidence from the agent (``ZipFinding``)."""
+
+    kind: str
+    chain: tuple[str, ...]
+    detail: str
+    count: int
+    bytes: int
+
+
+@dataclass(slots=True)
 class Jar:
     path: str
     name: str
@@ -159,10 +196,27 @@ class Jar:
     nested: list[tuple[str, int]]
     key: str | None
     client_jar: bool
+    #: Nested jars: path of the top-level jar, entry chain from it, path of
+    #: the containing archive (``None`` / empty for top-level jars).
+    top: str | None = None
+    chain: tuple[str, ...] = ()
+    parent: str | None = None
+    #: Lower-case names of embedded jars the agent analysed itself.
+    analysed: frozenset[str] = frozenset()
+    zip_findings: list[ZipEvidence] = field(default_factory=list)
+    nested_stats: dict[str, Any] | None = None
 
     @property
     def group_key(self) -> str:
         return self.key or "path:" + self.path.lower()
+
+    @property
+    def is_nested(self) -> bool:
+        return self.top is not None
+
+    @property
+    def depth(self) -> int:
+        return len(self.chain)
 
 
 @dataclass(slots=True)
@@ -201,6 +255,16 @@ class _JarResult:
     signals: list[Signal]
     status: str
     notes: list[str]
+    #: Nested jar verified through this containing jar.
+    via: Jar | None = None
+
+
+@dataclass(slots=True)
+class _Scan:
+    """Per-call lookups (the checker keeps no per-call state on ``self``)."""
+
+    by_path: dict[str, Jar]
+    group_of: dict[str, _Group]
 
 
 # ---------------------------------------------------------------------------
@@ -273,23 +337,21 @@ def parse_jar(d: Any) -> Jar | None:
     if not path:
         return None
     name = _str(d.get("name"), 300) or _basename(path)
-    m = d.get("meta") if isinstance(d.get("meta"), dict) else {}
-    meta = {
-        "name": _identity_field(m.get("name"), 200),
-        "version": _str(m.get("version"), 100),
-        "mod_id": _identity_field(m.get("mod_id"), 100),
-        "loader": _str(m.get("loader"), 40),
-        "description": _str(m.get("description"), 300),
-        "main_class": _str(m.get("main_class"), 300),
-        "authors": [a for a in (_str(x, 80) for x in (m.get("authors") or [])[:10]) if a],
-        "sources": [s for s in (_str(x, 80) for x in (m.get("sources") or [])[:10]) if s],
-    }
-    samples = [s.replace("\\", "/") for s in (d.get("entry_samples") or [])[:2000] if isinstance(s, str) and s]
-    nested: list[tuple[str, int]] = []
-    for n in (d.get("nested_jars") or [])[:500]:
-        if isinstance(n, dict) and isinstance(n.get("name"), str):
-            nested.append((n["name"].replace("\\", "/"), _int(n.get("size")) or 0))
+    meta, samples, nested = _jar_contents(d)
     md5, sha1, sha512 = _hex(d.get("md5"), 32), _hex(d.get("sha1"), 40), _hex(d.get("sha512"), 128)
+    findings = []
+    for f in (d.get("zip_findings") or [])[:200]:
+        if isinstance(f, dict) and isinstance(f.get("kind"), str):
+            findings.append(
+                ZipEvidence(
+                    kind=f["kind"][:40],
+                    chain=_chain(f.get("chain")),
+                    detail=_str(f.get("detail"), 400) or "",
+                    count=_int(f.get("count")) or 0,
+                    bytes=_int(f.get("bytes")) or 0,
+                )
+            )
+    stats = d.get("nested_stats") if isinstance(d.get("nested_stats"), dict) else None
     return Jar(
         path=path,
         name=name,
@@ -306,6 +368,127 @@ def parse_jar(d: Any) -> Jar | None:
         nested=nested,
         key=content_key(md5, sha1, sha512),
         client_jar=_is_client_jar(path),
+        zip_findings=findings,
+        nested_stats=stats,
+    )
+
+
+def _jar_contents(d: dict) -> tuple[dict[str, Any], list[str], list[tuple[str, int]]]:
+    """Metadata, entry samples and embedded jar names of a jar or nested archive record."""
+    m = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    meta = {
+        "name": _identity_field(m.get("name"), 200),
+        "version": _str(m.get("version"), 100),
+        "mod_id": _identity_field(m.get("mod_id"), 100),
+        "loader": _str(m.get("loader"), 40),
+        "description": _str(m.get("description"), 300),
+        "main_class": _str(m.get("main_class"), 300),
+        "authors": [a for a in (_str(x, 80) for x in (m.get("authors") or [])[:10]) if a],
+        "sources": [s for s in (_str(x, 80) for x in (m.get("sources") or [])[:10]) if s],
+    }
+    samples = [s.replace("\\", "/") for s in (d.get("entry_samples") or [])[:2000] if isinstance(s, str) and s]
+    nested: list[tuple[str, int]] = []
+    for n in (d.get("nested_jars") or [])[:500]:
+        if isinstance(n, dict) and isinstance(n.get("name"), str):
+            nested.append((n["name"].replace("\\", "/"), _int(n.get("size")) or 0))
+    return meta, samples, nested
+
+
+def _chain(v: Any) -> tuple[str, ...]:
+    if not isinstance(v, list):
+        return ()
+    return tuple((_str(c, 300) or "?").replace("\\", "/") for c in v[:MAX_CHAIN] if isinstance(c, str))
+
+
+@dataclass(slots=True)
+class SkippedNested:
+    """A nested archive the agent found but did not inspect (budget, bomb, encrypted...)."""
+
+    top: Jar
+    chain: tuple[str, ...]
+    size: int
+    reason: str
+
+
+def parse_nested(d: dict, top: Jar, index: dict[str, tuple[dict, list]], budget: list[int]) -> tuple[list[Jar], list[SkippedNested]]:
+    """Nested archives of one top-level jar record as :class:`Jar` objects.
+
+    The agent reports an archive seen before in the scan (same SHA-512) as a
+    ``duplicate`` without details or children; those are filled in from the
+    first full report (``index``: SHA-512 -> (record, descendants with chains
+    relative to it)), subtree included, so every containing jar sees the same
+    nested jars. ``budget`` holds the number of nested jars still allowed.
+    """
+    parsed: list[tuple[tuple[str, ...], dict]] = []
+    for n in (d.get("nested") or [])[:MAX_NESTED_PER_JAR]:
+        if isinstance(n, dict):
+            chain = _chain(n.get("chain"))
+            if chain:
+                parsed.append((chain, n))
+    kids: dict[tuple[str, ...], list[int]] = {}
+    for i, (chain, _n) in enumerate(parsed):
+        kids.setdefault(chain[:-1], []).append(i)
+    for chain, n in parsed:
+        sha = _hex(n.get("sha512"), 128)
+        if sha and not n.get("duplicate") and sha not in index:
+            sub: list[tuple[tuple[str, ...], dict]] = []
+            stack = list(kids.get(chain, []))
+            while stack:
+                c2, n2 = parsed[stack.pop()]
+                sub.append((c2[len(chain) :], n2))
+                stack.extend(kids.get(c2, []))
+            index[sha] = (n, sub)
+
+    jars: list[Jar] = []
+    skipped: list[SkippedNested] = []
+    done: set[tuple[str, ...]] = set()
+
+    def emit(chain: tuple[str, ...], n: dict, expanding: frozenset[str]) -> None:
+        if chain in done or len(chain) > MAX_CHAIN or budget[0] <= 0:
+            return
+        done.add(chain)
+        sha = _hex(n.get("sha512"), 128)
+        reason = _str(n.get("skipped"), 200)
+        if reason or not sha:
+            skipped.append(SkippedNested(top, chain, _int(n.get("size")) or 0, reason or "not inspected"))
+            return
+        budget[0] -= 1
+        full = index.get(sha, (n, []))
+        src = full[0] if n.get("duplicate") else n
+        jars.append(_nested_jar(top, chain, n, src))
+        if n.get("duplicate") and sha not in expanding:
+            for rel, n2 in full[1]:
+                emit(chain + rel, n2, expanding | {sha})
+
+    for chain, n in parsed:
+        emit(chain, n, frozenset())
+    return jars, skipped
+
+
+def _nested_jar(top: Jar, chain: tuple[str, ...], node: dict, src: dict) -> Jar:
+    meta, samples, nested = _jar_contents(src)
+    md5 = _hex(node.get("md5"), 32) or _hex(src.get("md5"), 32)
+    sha1 = _hex(node.get("sha1"), 40) or _hex(src.get("sha1"), 40)
+    sha512 = _hex(node.get("sha512"), 128)
+    return Jar(
+        path=top.path + CHAIN_SEP + CHAIN_SEP.join(chain),
+        name=_basename(chain[-1]) or chain[-1],
+        size=_int(node.get("size")) or _int(src.get("size")) or 0,
+        modified=top.modified,
+        md5=md5,
+        sha1=sha1,
+        sha512=sha512,
+        zip_ok=bool(src.get("zip_ok", False)),
+        meta=meta,
+        entry_count=_int(src.get("entry_count")) or 0,
+        class_count=_int(src.get("class_count")) or 0,
+        samples=samples,
+        nested=nested,
+        key=content_key(md5, sha1, sha512),
+        client_jar=False,
+        top=top.path,
+        chain=chain,
+        parent=top.path if len(chain) == 1 else top.path + CHAIN_SEP + CHAIN_SEP.join(chain[:-1]),
     )
 
 
@@ -318,6 +501,7 @@ def input_fingerprint(jar: Jar) -> str:
         "meta": {k: v for k, v in sorted(jar.meta.items()) if k != "description"},
         "samples": sorted({s.lower() for s in jar.samples}),
         "nested": sorted((n.lower(), s) for n, s in jar.nested),
+        "analysed": sorted(jar.analysed),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
 
@@ -397,6 +581,19 @@ def _dedupe(signals: Iterable[Signal]) -> list[Signal]:
             s = replace(s, reason="; ".join([s.reason, *reasons]))
         out.append(s)
     return out
+
+
+def in_game_folder(path: str) -> bool:
+    """Whether a jar lies in a Minecraft / launcher folder (where the game loads jars from)."""
+    parts = [x.lower() for x in re.split(r"[\\/]", path.split(CHAIN_SEP, 1)[0]) if x]
+    return any(x in rules.GAME_DIR_MARKERS for x in parts[:-1])
+
+
+def jar_label(j: Jar) -> str:
+    """``innocent.jar > lib.jar > cheat.jar`` for nested jars, the file name otherwise."""
+    if not j.is_nested:
+        return j.name
+    return CHAIN_SEP.join([_basename(j.top or ""), *(_basename(c) or c for c in j.chain)])
 
 
 def _family_rank(family: str) -> int:
@@ -643,13 +840,15 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
     if meta.get("authors"):
         sigs += name_signals(", ".join(meta["authors"]), "authors")
 
-    # 5. embedded jars: jar-in-jar under META-INF/jars|jarjar is normal
+    # 5. embedded jars: jar-in-jar under META-INF/jars|jarjar is normal. A jar
+    #    the agent analysed itself is judged on its own (file name included).
     nonstandard: list[str] = []
     for n, _size in jar.nested:
         nl = n.lower().lstrip("/")
         if not nl.startswith(rules.JIJ_PREFIXES):
             nonstandard.append(n)
-        sigs += name_signals(file_stem(_basename(n)), "nested")
+        if n.lower() not in jar.analysed:
+            sigs += name_signals(file_stem(_basename(n)), "nested")
     if nonstandard:
         sigs.append(
             Signal(
@@ -816,10 +1015,19 @@ def impersonated_mod(file_name: str) -> str | None:
 
 def path_signals(jar: Jar) -> list[Signal]:
     """Per-path heuristics (never cached): impersonation, name mismatch,
-    ``.jar.jar``. Red names in the file name are part of :func:`jar_name_signals`."""
-    sigs: list[Signal] = []
+    ``.jar.jar``. Red names in the file name are part of :func:`jar_name_signals`.
+    Nested jars are named by whoever built the containing jar (Loom names them
+    after the Maven artifact), not renamed by the player: only impersonation
+    applies to them."""
     if jar.client_jar:
-        return sigs
+        return []
+    if jar.is_nested:
+        return [s for s in _rename_signals(jar) if s.subject == "impersonation"]
+    return _rename_signals(jar)
+
+
+def _rename_signals(jar: Jar) -> list[Signal]:
+    sigs: list[Signal] = []
     if jar.name.lower().endswith(".jar.jar"):
         sigs.append(
             Signal("rename", H["double_extension"], "Double .jar extension", f"file name '{jar.name}' ends in .jar.jar", "double_ext",
@@ -854,6 +1062,97 @@ def path_signals(jar: Jar) -> list[Signal]:
             )
         )
     return sigs
+
+
+# ---------------------------------------------------------------------------
+# Zip structure evidence (agent ``ZipFinding`` kinds, rules.BOMB_*)
+# ---------------------------------------------------------------------------
+
+BOMB_TITLES = {
+    "recursive_archive": "Zip bomb in a jar: archive contains itself",
+    "overlapping_entries": "Zip bomb in a jar: overlapping entries",
+    "duplicate_fanout": "Zip bomb in a jar: recursive copies (42.zip style)",
+    "inflate_ratio": "Zip bomb entry in a jar (extreme compression ratio)",
+    "hidden_local_entries": "Jar hides entries from its central directory",
+    "header_mismatch": "Jar zip headers contradict each other",
+    "declared_entry": "Jar declares zip-bomb sizes",
+    "declared_total": "Jar declares zip-bomb sizes",
+    "deep_nesting": "Jars nested deeper than any real mod",
+    "too_many_entries": "Jar with an implausible number of entries",
+}
+BOMB_PRIORITY = (
+    "recursive_archive", "overlapping_entries", "duplicate_fanout", "inflate_ratio", "hidden_local_entries",
+    "header_mismatch", "declared_total", "declared_entry", "deep_nesting", "too_many_entries",
+)
+BOMB_LABELS = {
+    "overlapping_entries": "overlapping entries",
+    "recursive_archive": "self-containing archive",
+    "duplicate_fanout": "identical nested archives",
+    "hidden_local_entries": "unlisted local headers",
+    "header_mismatch": "local/central header mismatch",
+    "header_size_mismatch": "local/central size or CRC mismatch",
+    "inflate_ratio": "extreme compression ratio",
+    "declared_entry": "huge declared entry",
+    "declared_total": "huge declared total",
+    "declared_impossible": "impossible declared size",
+    "entry_count_mismatch": "entry count larger than the central directory",
+    "too_many_entries": "too many entries",
+    "deep_nesting": "nesting depth limit",
+    "duplicate_names": "duplicate entry names",
+    "crc_mismatch": "CRC mismatch",
+    "budget_bytes": "decompressed-bytes budget",
+    "budget_entries": "entry budget",
+    "budget_archives": "nested-archive budget",
+    "budget_time": "time budget",
+    "budget_nodes": "scan-wide nested-jar budget",
+    "entry_too_large": "nested archive over the size cap",
+}
+
+
+def _bomb_where(e: ZipEvidence) -> str:
+    return CHAIN_SEP.join(e.chain) if e.chain else "the jar itself"
+
+
+def _nested_summary(ns: list[_JarResult], sk: list[SkippedNested]) -> str:
+    if not ns and not sk:
+        return ""
+    counts: dict[str, int] = {}
+    for r in ns:
+        counts[r.status] = counts.get(r.status, 0) + 1
+    parts = [f"{n} {st}" for st, n in sorted(counts.items(), key=lambda kv: STATUS_ORDER.get(kv[0], 9))]
+    if sk:
+        parts.append(f"{len(sk)} not inspected")
+    return f"{len(ns) + len(sk)}: " + ", ".join(parts)
+
+
+def bomb_signals(j: Jar, g: _Group) -> list[Signal]:
+    """Signals from the agent's zip-structure evidence for one top-level jar.
+
+    Path-dependent (a game folder raises the level, :data:`rules.BOMB_LEVELS`),
+    so never cached. A moderator-cleared file drops them; a file verified by
+    the hash DB or Modrinth keeps them as info only. Budget stops are coverage
+    facts, not signals.
+    """
+    if not j.zip_findings or (g.override is not None and g.override.verdict == "clean"):
+        return []
+    game = in_game_folder(j.path)
+    verified = g.hashdb == NORMAL or g.modrinth_status == FOUND
+    prio = {k: i for i, k in enumerate(BOMB_PRIORITY)}
+    out: list[Signal] = []
+    for e in sorted(j.zip_findings, key=lambda e: prio.get(e.kind, 99)):
+        if e.kind in rules.BOMB_DELIBERATE:
+            level, finding = rules.BOMB_LEVELS["deliberate"][0 if game else 1], True
+        elif e.kind in rules.BOMB_SUSPICIOUS:
+            level, finding = rules.BOMB_LEVELS["suspicious"][0 if game else 1], True
+        elif e.kind in rules.BOMB_NOTES:
+            level, finding = INFO, False
+        else:
+            continue
+        reason = f"{BOMB_LABELS.get(e.kind, e.kind)}: {e.detail} (in {_bomb_where(e)})"
+        if verified and level != INFO:
+            level, reason = INFO, reason + (VERIFIED_HASHDB if g.hashdb == NORMAL else VERIFIED_MODRINTH)
+        out.append(Signal("bomb", level, BOMB_TITLES.get(e.kind, "Unusual zip structure in a jar"), reason, e.kind, finding=finding))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -902,12 +1201,28 @@ class ModChecker:
         now = int(self.clock())
 
         jars: list[Jar] = []
+        skipped: list[SkippedNested] = []
         seen_paths: set[str] = set()
+        index: dict[str, tuple[dict, list]] = {}
+        budget = [MAX_NESTED_TOTAL]
         for d in raw.get("jars") or []:
             j = parse_jar(d)
             if j is not None and j.path.lower() not in seen_paths:
                 seen_paths.add(j.path.lower())
                 jars.append(j)
+                inner, sk = parse_nested(d, j, index, budget)
+                for n in inner:
+                    if n.path.lower() not in seen_paths:
+                        seen_paths.add(n.path.lower())
+                        jars.append(n)
+                skipped += sk
+        by_path = {j.path.lower(): j for j in jars}
+        analysed: dict[str, set[str]] = {}
+        for j in jars:
+            if j.parent is not None:
+                analysed.setdefault(j.parent.lower(), set()).add(j.chain[-1].lower())
+        for j in jars:
+            j.analysed = frozenset(analysed.get(j.path.lower(), ()))
 
         groups: dict[str, _Group] = {}
         for j in jars:
@@ -932,8 +1247,11 @@ class ModChecker:
             g.override = next((overrides[h] for h in (r.sha512, r.sha1, r.md5) if h and h in overrides), None)
             g.hashdb = hdb.lookup(r.md5) if hdb is not None else None
 
-        # 2. Modrinth
-        lookup_error = self._modrinth(glist, ctx, now)
+        scan = _Scan(by_path, groups)
+
+        # 2. Modrinth, level by level: nested jars of a verified jar inherit
+        #    its verification and are not looked up
+        lookup_error = self._modrinth_by_depth(glist, ctx, now, scan)
 
         # 3. content rules (cached)
         for g in glist:
@@ -954,13 +1272,46 @@ class ModChecker:
         results: list[_JarResult] = []
         for g in glist:
             for j in g.jars:
-                results.append(self._jar_result(g, j))
+                results.append(self._jar_result(g, j, self._verifier(j, scan) if j.is_nested else None))
 
         # 6. cache
         seen = self.cache.record([self._cache_update(g, now) for g in glist if g.key], getattr(ctx, "pin_id", None))
 
-        self._report(rep, raw, results, glist, seen, lookup_error)
+        self._report(rep, raw, results, glist, seen, lookup_error, skipped)
         return rep
+
+    # -- jar-in-jar ---------------------------------------------------------------
+
+    @staticmethod
+    def _verifier(j: Jar, scan: _Scan) -> Jar | None:
+        """The nearest containing jar whose exact file is verified (moderator
+        clean, hash DB normal, Modrinth found); ``None`` when there is none or a
+        container on the way is a known cheat."""
+        p = j.parent
+        while p is not None:
+            a = scan.by_path.get(p.lower())
+            if a is None:
+                return None
+            ga = scan.group_of[a.group_key]
+            if (ga.override is not None and ga.override.verdict == "cheat") or ga.hashdb == HACK:
+                return None
+            if (ga.override is not None and ga.override.verdict == "clean") or ga.hashdb == NORMAL or ga.modrinth_status == FOUND:
+                return a
+            p = a.parent
+        return None
+
+    def _modrinth_by_depth(self, glist: list[_Group], ctx: AnalysisContext, now: int, scan: _Scan) -> str | None:
+        depth_of = {g.gkey: min(j.depth for j in g.jars) for g in glist}
+        error: str | None = None
+        for depth in sorted(set(depth_of.values())):
+            batch = [g for g in glist if depth_of[g.gkey] == depth]
+            if depth > 0:
+                for g in batch:
+                    if g.override is None and g.hashdb is None and all(self._verifier(j, scan) for j in g.jars):
+                        g.modrinth_status = "inherited"
+                batch = [g for g in batch if g.modrinth_status != "inherited"]
+            error = error or self._modrinth(batch, ctx, now)
+        return error
 
     # -- Modrinth -----------------------------------------------------------------
 
@@ -1062,6 +1413,17 @@ class ModChecker:
             return _as_info(s, VERIFIED_MODRINTH)
         return s
 
+    @staticmethod
+    def _verified_by_parent(s: Signal) -> Signal:
+        """Nested jar of a verified jar: like a Modrinth-verified file."""
+        if is_cheat_mod(s):
+            return replace(s, reason=s.reason + " (inside a verified jar, it still counts as a cheat)")
+        if s.name_based:
+            return _downgraded(s, " (but the jar containing it is verified)")
+        if s.family == "policy":
+            return _as_info(s, VERIFIED_PARENT)
+        return s
+
     def _name_signals(self, g: _Group, j: Jar) -> list[Signal]:
         """Red names in file name + metadata, adjusted to how the file was verified."""
         if g.override is not None and g.override.verdict == "clean":
@@ -1080,11 +1442,21 @@ class ModChecker:
             return [self._verified_by_modrinth(s) for s in jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))]
         return jar_name_signals(j, g.package_hit)
 
-    def _jar_result(self, g: _Group, j: Jar) -> _JarResult:
-        sigs = list(g.signals) + self._name_signals(g, j)
+    def _jar_result(self, g: _Group, j: Jar, verifier: Jar | None = None) -> _JarResult:
         resolved = g.override is not None or g.hashdb is not None or g.verified_by is not None
-        if not resolved:
-            sigs += path_signals(j)
+        via = verifier if j.is_nested and not resolved else None
+        if via is not None:
+            sigs = [self._verified_by_parent(s) for s in g.content]
+            sigs += [self._verified_by_parent(s) for s in jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))]
+        else:
+            sigs = list(g.signals) + self._name_signals(g, j)
+            if not resolved:
+                sigs += path_signals(j)
+        if j.is_nested:
+            # an embedded "jar" that is no zip cannot be loaded: a table note
+            sigs = [replace(s, level=INFO, finding=False) if s.subject == "zip_broken" else s for s in sigs]
+        else:
+            sigs += bomb_signals(j, g)
         sigs = _sort_signals(_dedupe(sigs))
         level = rules.max_level(s.level for s in sigs if s.family != "policy")
         if g.override is not None and g.override.verdict == "clean":
@@ -1093,7 +1465,7 @@ class ModChecker:
             status = "cheat"
         elif level == WARNING:
             status = "suspicious"
-        elif g.verified_by:
+        elif g.verified_by or via is not None:
             status = "clean"
         elif g.modrinth_status == NOT_FOUND:
             status = "unknown"
@@ -1102,6 +1474,8 @@ class ModChecker:
         else:
             status = "unverified"
         notes = [s.reason for s in sigs if s.level == INFO]
+        if via is not None:
+            notes.append(f"verified with {via.name}")
         if g.fp_conflict:
             notes.append("contents differ from an earlier report of this exact file")
         if g.modrinth_status in ("error", "offline", "disabled", "no_hash") and status in ("unverified", "suspicious", "cheat"):
@@ -1113,7 +1487,7 @@ class ModChecker:
                     "no_hash": "no hash (unreadable or over the hash size cap)",
                 }[g.modrinth_status]
             )
-        return _JarResult(j, g, sigs, status, notes)
+        return _JarResult(j, g, sigs, status, notes, via)
 
     def _cache_update(self, g: _Group, now: int) -> CacheUpdate:
         r = g.rep
@@ -1162,7 +1536,9 @@ class ModChecker:
         glist: list[_Group],
         seen: dict,
         lookup_error: str | None,
+        skipped: list[SkippedNested] | None = None,
     ) -> None:
+        skipped = skipped or []
         sev = rules.report_severity
         findings: list[tuple[int, int, str, str, str, str]] = []  # (rank, order, sev, title, detail, category)
 
@@ -1181,7 +1557,7 @@ class ModChecker:
                 continue
             sigs = _sort_signals(_dedupe(s for m in members for s in m.signals))
             first = members[0].jar
-            loc = self._location(g, members)
+            loc = self._location(g, members, results)
             detects = [s for s in sigs if s.level == DETECT and s.family != "policy"]
             if detects:
                 head = detects[0]
@@ -1196,7 +1572,7 @@ class ModChecker:
                 add(WARNING, fam_sigs[0].title, "\n".join([*reasons, loc]), fam)
             for s in sigs:
                 if s.level == INFO and s.finding and s.family not in families_with_warning:
-                    per_jar = info_by_family.setdefault(s.family, {}).setdefault(first.name, [])
+                    per_jar = info_by_family.setdefault(s.family, {}).setdefault(jar_label(first), [])
                     if s.reason not in per_jar:
                         per_jar.append(s.reason)
 
@@ -1209,6 +1585,8 @@ class ModChecker:
         # folders named like cheat clients (Desktop\Nursultan\...)
         folders: dict[str, tuple[str, list[str]]] = {}
         for res in results:
+            if res.jar.is_nested:
+                continue
             parent = _parent(res.jar.path)
             if not parent or parent.lower() in FOLDER_IGNORE or parent.lower() == file_stem(res.jar.name).lower():
                 continue
@@ -1222,8 +1600,10 @@ class ModChecker:
         # "Not on Modrinth" is the normal state for CurseForge-only, repacked or
         # private builds: context in the tables, never a finding. Jars that
         # could not be checked at all are a scan-coverage fact.
-        unknown = [r for r in results if r.status == "unknown"]
-        unverified = [r for r in results if r.status == "unverified"]
+        top_results = [r for r in results if not r.jar.is_nested]
+        nested_results = [r for r in results if r.jar.is_nested]
+        unknown = [r for r in top_results if r.status == "unknown"]
+        unverified = [r for r in top_results if r.status == "unverified"]
         if unverified:
             why = lookup_error or ("Modrinth lookups are disabled" if not self.settings.modrinth_enabled else "no Modrinth lookup possible")
             names = ", ".join(r.jar.name for r in unverified[:10]) + (f", … (+{len(unverified) - 10})" if len(unverified) > 10 else "")
@@ -1231,6 +1611,7 @@ class ModChecker:
 
         archive_sigs = self._archive_signals(raw)
         self._archive_findings(archive_sigs, add)
+        zip_rows = self._zip_rows(top_results, add)
 
         if raw.get("truncated"):
             add(
@@ -1252,19 +1633,25 @@ class ModChecker:
         def count(pred: Callable[[_JarResult], bool]) -> int:
             return sum(1 for r in results if pred(r))
 
+        def count_top(pred: Callable[[_JarResult], bool]) -> int:
+            return sum(1 for r in top_results if pred(r))
+
         policy_jars = [r for r in results if any(s.family == "policy" and s.level != INFO for s in r.signals)]
-        rep.stat("Jars scanned", len(results))
-        rep.stat("Clean (hash DB)", count(lambda r: r.status == "clean" and r.group.verified_by == "hash DB"))
-        rep.stat("Clean (Modrinth)", count(lambda r: r.status == "clean" and r.group.verified_by == "Modrinth"))
+        rep.stat("Jars scanned", len(top_results))
+        rep.stat("Clean (hash DB)", count_top(lambda r: r.status == "clean" and r.group.verified_by == "hash DB"))
+        rep.stat("Clean (Modrinth)", count_top(lambda r: r.status == "clean" and r.group.verified_by == "Modrinth"))
         rep.stat(
             "Cache hits",
-            count(lambda r: r.group.modrinth_cached or (r.group.content_cached and r.group.hashdb is None and r.group.override is None)),
+            count_top(lambda r: r.group.modrinth_cached or (r.group.content_cached and r.group.hashdb is None and r.group.override is None)),
         )
         rep.stat("Cheats", count(lambda r: r.status == "cheat"))
         rep.stat("Suspicious", count(lambda r: r.status == "suspicious"))
         rep.stat("Unknown", len(unknown))
         if unverified:
             rep.stat("Unverified", len(unverified))
+        if nested_results or skipped:
+            rep.stat("Nested jars", len(nested_results))
+            rep.stat("Nested jars (distinct)", len({r.group.gkey for r in nested_results}))
         if policy_jars:
             rep.stat("Banned / restricted", len(policy_jars))
         archives = [a for a in raw.get("archives") or [] if isinstance(a, dict)]
@@ -1272,10 +1659,44 @@ class ModChecker:
             rep.stat("Archives with jars", sum(1 for a in archives if a.get("jars_inside")))
         rep.stat("Directories scanned", len(raw.get("scanned_dirs") or []))
 
-        self._tables(rep, raw, results, seen, policy_jars, archive_sigs)
+        self._tables(rep, raw, results, seen, policy_jars, archive_sigs, skipped, zip_rows)
+
+    # -- zip structure ---------------------------------------------------------------
+
+    @staticmethod
+    def _zip_rows(top: list[_JarResult], add: Callable[[str, str, str, str], None]) -> list[list[Any]]:
+        """Zip-structure table rows; budget stops become one coverage info finding.
+        (Bomb evidence itself is part of each jar's signals, see :func:`bomb_signals`.)"""
+        rows: list[list[Any]] = []
+        budget_lines: list[str] = []
+        for r in top:
+            j = r.jar
+            if not j.zip_findings:
+                continue
+            levels = {x.subject: x.level if x.finding else "note" for x in r.signals if x.family == "bomb"}
+            for e in j.zip_findings:
+                if e.kind in rules.NESTED_BUDGET_STOPS:
+                    level = "budget"
+                else:
+                    level = levels.get(e.kind, "note")
+                rows.append([j.name, _bomb_where(e), BOMB_LABELS.get(e.kind, e.kind), level, e.detail, j.path])
+            budget = [e for e in j.zip_findings if e.kind in rules.NESTED_BUDGET_STOPS]
+            if budget:
+                budget_lines.append(f"{j.name}: " + "; ".join(f"{BOMB_LABELS.get(e.kind, e.kind)} ({e.detail})" for e in budget[:3]))
+        if budget_lines:
+            more = f"\n… and {len(budget_lines) - 10} more (see tables)" if len(budget_lines) > 10 else ""
+            add(
+                INFO,
+                f"Jar-in-jar check stopped early ({len(budget_lines)})",
+                "The agent stopped descending at a budget, so deeper nested jars of these jars were not checked.\n"
+                + "\n".join(f"- {_short(x, 240)}" for x in budget_lines[:10])
+                + more,
+                "scan",
+            )
+        return rows
 
     @classmethod
-    def _location(cls, g: _Group, members: list[_JarResult]) -> str:
+    def _location(cls, g: _Group, members: list[_JarResult], results: list[_JarResult] | None = None) -> str:
         r = g.rep
         paths = [m.jar.path for m in members]
         lines = [f"File: {r.name} ({_human_size(r.size)})"]
@@ -1286,6 +1707,21 @@ class ModChecker:
         if meta.get("mod_id") or meta.get("name"):
             lines.append(f"Mod: {meta.get('name') or ''} ({meta.get('mod_id') or '?'}) {meta.get('version') or ''}".rstrip())
         lines.append(f"Verification: {cls._verification_text(g)}")
+        bombs = [m for m in members if any(s.family == "bomb" and s.level != INFO for s in m.signals)]
+        if bombs:
+            lines.append(
+                "Location: game folder; the game loads jars from here, so the zip structure only serves to stall or crash "
+                "scanners (anti-forensics)"
+                if any(in_game_folder(m.jar.path) for m in bombs)
+                else "Location: outside the game folders"
+            )
+        nested = next((m for m in members if m.jar.is_nested), None)
+        if nested is not None:
+            top = next((x for x in results or [] if x.jar.path == nested.jar.top), None)
+            where = f"Nested {nested.jar.depth} level{'s' if nested.jar.depth > 1 else ''} deep: {jar_label(nested.jar)}"
+            if top is not None:
+                where += f" (outer jar: {cls._verification_text(top.group)})"
+            lines.append(where)
         if r.md5:
             lines.append(f"MD5: {r.md5}")
         if r.sha512:
@@ -1328,7 +1764,19 @@ class ModChecker:
         seen: dict,
         policy_jars: list[_JarResult],
         archive_sigs: list[tuple[dict, list[dict], list[Signal]]],
+        skipped: list[SkippedNested] | None = None,
+        zip_rows: list[list[Any]] | None = None,
     ) -> None:
+        skipped = skipped or []
+        top_results = [r for r in results if not r.jar.is_nested]
+        nested_of: dict[str, list[_JarResult]] = {}
+        for r in results:
+            if r.jar.is_nested:
+                nested_of.setdefault(r.jar.top or "", []).append(r)
+        skipped_of: dict[str, list[SkippedNested]] = {}
+        for sk in skipped:
+            skipped_of.setdefault(sk.top.path, []).append(sk)
+
         def mod_label(j: Jar) -> str:
             m = j.meta
             if not (m.get("name") or m.get("mod_id")):
@@ -1378,7 +1826,7 @@ class ModChecker:
         )
 
         unknown_rows = []
-        for r in sorted((r for r in results if r.status in ("unknown", "unverified")), key=lambda r: (r.status, r.jar.name.lower())):
+        for r in sorted((r for r in top_results if r.status in ("unknown", "unverified")), key=lambda r: (r.status, r.jar.name.lower())):
             s = seen.get(r.group.key) if r.group.key else None
             m = r.jar.meta
             unknown_rows.append(
@@ -1423,12 +1871,29 @@ class ModChecker:
             note=f"{raw.get('archives_total') or len(arch_rows)} archives inspected; jars inside archives are checked by name only.",
         )
 
+        nested_rows = self._nested_rows(top_results, nested_of, skipped_of, mod_label)
+        rep.table(
+            "Jars inside jars",
+            ["Inside", "Nested jar", "Status", "Mod", "Verified by", "Depth", "Size", "SHA-512", "Notes"],
+            nested_rows,
+            cap=NESTED_TABLE_CAP,
+            note="Every nested jar is checked like a top-level jar. Clean ones are grouped per outer jar; "
+            "'with <jar>': verified through the outer jar's exact file.",
+        )
+        rep.table(
+            "Zip structure",
+            ["Jar", "Where", "Evidence", "Level", "Detail", "Path"],
+            zip_rows or [],
+            cap=300,
+            note="Zip-bomb and structure evidence from the agent; 'budget' rows mean it stopped descending there.",
+        )
+
         rep.table(
             "Game client jars",
             ["File", "Status", "Size", "Path", "SHA-1", "Notes"],
             [
                 [r.jar.name, r.status, _human_size(r.jar.size), r.jar.path, r.jar.sha1 or "", "; ".join(r.notes)]
-                for r in results
+                for r in top_results
                 if r.jar.client_jar
             ],
             note="Jars in versions/<id>/: game clients, not mods. Not looked up on Modrinth.",
@@ -1446,19 +1911,99 @@ class ModChecker:
                 r.jar.meta.get("loader") or "",
                 _human_size(r.jar.size),
                 r.jar.path,
+                _nested_summary(nested_of.get(r.jar.path, []), skipped_of.get(r.jar.path, [])),
             ]
-            for r in sorted(results, key=lambda r: (STATUS_ORDER.get(r.status, 9), r.jar.name.lower()))
+            for r in sorted(top_results, key=lambda r: (STATUS_ORDER.get(r.status, 9), r.jar.name.lower()))
         ]
         rep.table(
             "All jars",
-            ["File", "Status", "Category", "Level", "Verified by", "Mod ID", "Version", "Loader", "Size", "Path"],
+            ["File", "Status", "Category", "Level", "Verified by", "Mod ID", "Version", "Loader", "Size", "Path", "Nested"],
             all_rows,
             cap=1000,
-            note="Category: strongest name/package evidence (cheat client, banned utility, review). Level: strongest signal.",
+            note="Category: strongest name/package evidence (cheat client, banned utility, review). Level: strongest signal. "
+            "Nested: jars inside the jar by status (see 'Jars inside jars').",
         )
 
         rep.table("Scanned directories", ["Directory"], [[str(d)] for d in raw.get("scanned_dirs") or []])
         rep.table("Agent errors", ["Error"], [[str(e)] for e in raw.get("errors") or [] if e])
+
+    def _nested_rows(
+        self,
+        top_results: list[_JarResult],
+        nested_of: dict[str, list[_JarResult]],
+        skipped_of: dict[str, list[SkippedNested]],
+        mod_label: Callable[[Jar], str],
+    ) -> list[list[Any]]:
+        """One row per flagged nested jar; the rest grouped by status per outer jar."""
+        blocks: list[tuple[int, str, list[list[Any]]]] = []
+        for t in top_results:
+            ns = nested_of.get(t.jar.path, [])
+            sk = skipped_of.get(t.jar.path, [])
+            if not ns and not sk:
+                continue
+            rows: list[list[Any]] = []
+            worst = min((STATUS_ORDER.get(r.status, 9) for r in ns), default=9)
+            for r in sorted(ns, key=lambda r: (STATUS_ORDER.get(r.status, 9), r.jar.depth, r.jar.name.lower())):
+                if r.status not in ("cheat", "suspicious"):
+                    continue
+                rows.append(
+                    [
+                        t.jar.name,
+                        CHAIN_SEP.join(r.jar.chain),
+                        r.status,
+                        mod_label(r.jar),
+                        self._result_verified_label(r),
+                        r.jar.depth,
+                        _human_size(r.jar.size),
+                        r.jar.sha512 or "",
+                        "; ".join(r.notes),
+                    ]
+                )
+            by_status: dict[str, list[_JarResult]] = {}
+            for r in ns:
+                if r.status not in ("cheat", "suspicious"):
+                    by_status.setdefault(r.status, []).append(r)
+            for status in sorted(by_status, key=lambda x: STATUS_ORDER.get(x, 9)):
+                grp = by_status[status]
+                names = list(dict.fromkeys(file_stem(r.jar.name) for r in grp))
+                shown = ", ".join(names[:12]) + (f", … (+{len(names) - 12})" if len(names) > 12 else "")
+                verified = list(dict.fromkeys(self._result_verified_label(r) for r in grp if self._result_verified_label(r)))
+                rows.append(
+                    [
+                        t.jar.name,
+                        f"{len(grp)} nested jar{'s' if len(grp) > 1 else ''}: {shown}",
+                        status,
+                        "",
+                        "; ".join(verified[:3]) + (" …" if len(verified) > 3 else ""),
+                        max(r.jar.depth for r in grp),
+                        _human_size(sum(r.jar.size for r in grp)),
+                        "",
+                        "",
+                    ]
+                )
+            if sk:
+                reasons = list(dict.fromkeys(x.reason for x in sk))
+                rows.append(
+                    [
+                        t.jar.name,
+                        f"{len(sk)} not inspected: " + ", ".join(CHAIN_SEP.join(x.chain) for x in sk[:5]) + (" …" if len(sk) > 5 else ""),
+                        "not inspected",
+                        "",
+                        "",
+                        max(len(x.chain) for x in sk),
+                        "",
+                        "",
+                        "; ".join(reasons[:3]),
+                    ]
+                )
+            blocks.append((worst, t.jar.name.lower(), rows))
+        blocks.sort(key=lambda b: (b[0], b[1]))
+        return [row for _, _, rows in blocks for row in rows]
+
+    def _result_verified_label(self, r: _JarResult) -> str:
+        if r.via is not None:
+            return f"with {r.via.name}"
+        return self._verified_label(r.group)
 
     @staticmethod
     def _verification_text(g: _Group) -> str:
@@ -1477,6 +2022,7 @@ class ModChecker:
             "disabled": "not verified (Modrinth lookups disabled)",
             "no_hash": "not verified (no hash: unreadable or over the size cap)",
             "skipped": "game client jar (not looked up)",
+            "inherited": "nested in a verified jar (not looked up)",
         }.get(g.modrinth_status or "", "not verified")
 
     @staticmethod

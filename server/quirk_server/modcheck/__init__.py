@@ -2,7 +2,8 @@
 
 The agent walks Minecraft / launcher / user folders and reports every
 ``.jar`` (hashes, mod metadata, zip entry names matching the spec's hints,
-nested jars) plus archives containing jars; everything below decides.
+nested jars analysed at any depth, zip-bomb evidence; docs/nested-jars.md)
+plus archives containing jars; everything below decides.
 
 Public API:
 
