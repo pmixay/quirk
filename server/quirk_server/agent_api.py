@@ -418,7 +418,7 @@ class AgentService:
                 "UPDATE pins SET current_task = ?, progress_pct = ?, progress_msg = ? WHERE id = ?",
                 (step.kind, int((idx - 1) * 100 / len(PLAN)), step.label, pin_id),
             )
-            return {"type": "task", "id": task_id, "label": step.label, "spec": spec}
+            return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN), "spec": spec}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
         add_event(self.db, pin_id, "info", "All tasks completed.")
         return self._close(c, sess, pin_id, P.FINISHED,

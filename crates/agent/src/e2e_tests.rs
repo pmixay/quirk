@@ -104,7 +104,7 @@ fn handle(stream: &mut TcpStream, id: &ServerIdentity, st: &Arc<Mutex<State>>, e
                     h.update(&exe[..4]);
                     h.update(&exe[exe.len() - 3..]);
                     s.challenge_ok = Some(digest_hex == hex::encode(h.finalize()) && file_size == exe.len() as u64);
-                    ServerMsg::Task(Task { id: 1, label: "system".into(), spec: TaskSpec::SystemInfo })
+                    ServerMsg::Task(Task { id: 1, label: "system".into(), step: 1, total: 2, spec: TaskSpec::SystemInfo })
                 }
                 ClientMsg::Progress { .. } => {
                     s.progress_msgs += 1;
@@ -116,6 +116,8 @@ fn handle(stream: &mut TcpStream, id: &ServerIdentity, st: &Arc<Mutex<State>>, e
                         (1, TaskResult::SystemInfo(_)) => ServerMsg::Task(Task {
                             id: 2,
                             label: "files".into(),
+                            step: 2,
+                            total: 2,
                             spec: TaskSpec::StatPaths(msg::StatPathsSpec { paths: vec![tmpdir.to_string()], hash_max_bytes: 0 }),
                         }),
                         _ => ServerMsg::Done { message: "ok".into() },

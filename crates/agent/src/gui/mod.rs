@@ -69,6 +69,7 @@ struct Shared {
     task_label: String,
     task_pct: u8,
     step: u32,
+    total: u32,
     status: String,
     /// Red message: error text, or the inline PIN-entry error.
     error: String,
@@ -86,6 +87,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     task_label: String::new(),
     task_pct: 0,
     step: 0,
+    total: 0,
     status: String::new(),
     error: String::new(),
     pin_from_entry: false,
@@ -124,12 +126,13 @@ pub fn status(msg: &str) {
     update(|s| s.status = msg.to_string());
 }
 
-pub fn task_started(_id: u32, label: &str) {
+pub fn task_started(_id: u32, label: &str, step: u32, total: u32) {
     update(|s| {
         if s.phase == Phase::Connecting {
             s.phase = Phase::Scanning;
         }
-        s.step += 1;
+        s.step = if step > 0 { step } else { s.step + 1 };
+        s.total = total;
         s.task_label = label.to_string();
         s.task_pct = 0;
         s.status.clear();
@@ -237,6 +240,7 @@ fn start_worker(cfg: Config, from_entry: bool) {
         s.task_label.clear();
         s.task_pct = 0;
         s.step = 0;
+        s.total = 0;
         s.status = "Connecting…".into();
         s.error.clear();
         s.pin_from_entry = from_entry;
@@ -732,6 +736,7 @@ struct View {
     label: String,
     pct: u8,
     step: u32,
+    total: u32,
     status: String,
     error: String,
     version: u64,
@@ -746,6 +751,7 @@ fn snapshot() -> View {
         label: s.task_label.clone(),
         pct: s.task_pct,
         step: s.step,
+        total: s.total,
         status: s.status.clone(),
         error: s.error.clone(),
         version: s.version,
@@ -779,7 +785,13 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, v: &View) {
-    let View { phase, pct, step, .. } = *v;
+    let View { phase, pct: task_pct, step, total, .. } = *v;
+    // Overall progress when the server sends the plan size, else the task's.
+    let pct = if total > 0 && step > 0 {
+        ((step.min(total) - 1) * 100 + task_pct as u32).min(total * 100) / total
+    } else {
+        task_pct as u32
+    } as u8;
     let (pin_s, host, label, status, error) = (v.pin.as_str(), v.host.as_str(), v.label.as_str(), v.status.as_str(), v.error.as_str());
     let rr = |l, t, r, b| rect(l, t, r, b, dpi);
     fill(hdc, client, BG);
@@ -827,6 +839,7 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, v: &View
 
             let (title, bar_pct, bar_color) = match phase {
                 Phase::Connecting => ("Connecting…".to_string(), 0, ACCENT),
+                Phase::Scanning if total > 0 => (format!("Step {} of {total} · {label}", step.min(total)), pct, ACCENT),
                 Phase::Scanning => (format!("Step {step} · {label}"), pct, ACCENT),
                 Phase::Stopping => ("Stopping…".to_string(), pct, TEXT3),
                 Phase::Done => ("Check complete".to_string(), 100, GREEN),

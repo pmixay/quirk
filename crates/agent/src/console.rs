@@ -42,7 +42,7 @@ pub fn status(msg: &str) {
     println(&format!("  {msg}"));
 }
 
-pub fn task_started(id: u32, label: &str) {
+pub fn task_started(id: u32, label: &str, _step: u32, _total: u32) {
     progress(id, label, 0, "");
 }
 

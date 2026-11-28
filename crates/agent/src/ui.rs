@@ -12,8 +12,9 @@ pub fn status(msg: &str) {
     imp::status(msg)
 }
 
-pub fn task_started(id: u32, label: &str) {
-    imp::task_started(id, label)
+/// `step`/`total`: position in the server's scan plan (0 when unknown).
+pub fn task_started(id: u32, label: &str, step: u32, total: u32) {
+    imp::task_started(id, label, step, total)
 }
 
 pub fn progress(id: u32, label: &str, pct: u8, message: &str) {

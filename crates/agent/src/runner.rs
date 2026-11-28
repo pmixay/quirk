@@ -75,7 +75,7 @@ fn lock(s: &Arc<Mutex<Session>>) -> std::sync::MutexGuard<'_, Session> {
 fn run_task(session: &Arc<Mutex<Session>>, task: Task, hb: Duration) -> ClientMsg {
     let ctx = Arc::new(TaskCtx::new());
     ctx.set(0, task.label.clone());
-    ui::task_started(task.id, &task.label);
+    ui::task_started(task.id, &task.label, task.step, task.total);
     let stop = Arc::new(AtomicBool::new(false));
     let abort_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 

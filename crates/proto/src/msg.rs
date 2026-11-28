@@ -84,6 +84,9 @@ pub struct BinaryChallenge {
 // Session messages
 // ---------------------------------------------------------------------------
 
+// Messages are short-lived and moved once; boxing the large variants would
+// only add allocations.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -115,6 +118,12 @@ pub struct Task {
     pub id: u32,
     /// Short label shown to the player while the task runs.
     pub label: String,
+    /// Position of this task in the scan plan (1-based) and the plan size,
+    /// so the agent can show overall progress. 0 = unknown.
+    #[serde(default)]
+    pub step: u32,
+    #[serde(default)]
+    pub total: u32,
     pub spec: TaskSpec,
 }
 
@@ -220,7 +229,7 @@ impl TaskKind {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "system_info" => TaskKind::SystemInfo,
             "processes" => TaskKind::Processes,
@@ -243,6 +252,7 @@ impl TaskKind {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskResult {
@@ -984,7 +994,7 @@ mod tests {
             TaskKind::ReadFiles,
             TaskKind::StatPaths,
         ] {
-            assert_eq!(TaskKind::from_str(k.as_str()), Some(k));
+            assert_eq!(TaskKind::parse(k.as_str()), Some(k));
         }
     }
 }
