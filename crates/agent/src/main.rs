@@ -86,8 +86,14 @@ fn main() -> ExitCode {
     let args = match config::parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
-            notify(&format!("{e}\n\n{}", config::USAGE), true);
-            return ExitCode::from(2);
+            // On Windows the window always opens and explains the problem.
+            #[cfg(windows)]
+            return gui::run(Err(e));
+            #[cfg(not(windows))]
+            {
+                notify(&format!("{e}\n\n{}", config::USAGE), true);
+                return ExitCode::from(2);
+            }
         }
     };
     if args.help {
@@ -100,7 +106,7 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     {
-        gui::run(args)
+        gui::run(Ok(args))
     }
     #[cfg(not(windows))]
     {

@@ -9,21 +9,23 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-// Same palette as the web panel.
-pub const BG: COLORREF = rgb(0x11, 0x12, 0x14);
-pub const CARD: COLORREF = rgb(0x1d, 0x1f, 0x23);
-pub const INPUT_BG: COLORREF = rgb(0x23, 0x26, 0x2b);
-pub const BORDER: COLORREF = rgb(0x2c, 0x30, 0x36);
-pub const BORDER_STRONG: COLORREF = rgb(0x3a, 0x3f, 0x47);
-pub const TEXT: COLORREF = rgb(0xec, 0xee, 0xf1);
-pub const TEXT2: COLORREF = rgb(0xa9, 0xaf, 0xb8);
-pub const TEXT3: COLORREF = rgb(0x75, 0x7c, 0x87);
-pub const ACCENT: COLORREF = rgb(0x60, 0xa5, 0xfa);
-pub const ACCENT_PRESSED: COLORREF = rgb(0x3b, 0x82, 0xf6);
-pub const ON_ACCENT: COLORREF = rgb(0x0b, 0x12, 0x20);
-pub const RED: COLORREF = rgb(0xf8, 0x71, 0x71);
-pub const GREEN: COLORREF = rgb(0x34, 0xd3, 0x99);
-pub const SECONDARY_PRESSED: COLORREF = rgb(0x2b, 0x2f, 0x35);
+// Same aqua palette as the web panel.
+pub const BG: COLORREF = rgb(0x0b, 0x11, 0x14);
+pub const CARD: COLORREF = rgb(0x12, 0x1b, 0x20);
+pub const INPUT_BG: COLORREF = rgb(0x17, 0x23, 0x2a);
+pub const BORDER: COLORREF = rgb(0x21, 0x31, 0x39);
+pub const BORDER_STRONG: COLORREF = rgb(0x2e, 0x43, 0x4d);
+pub const TEXT: COLORREF = rgb(0xec, 0xf7, 0xf8);
+pub const TEXT2: COLORREF = rgb(0xc4, 0xd5, 0xd9);
+pub const TEXT3: COLORREF = rgb(0x9a, 0xb0, 0xb6);
+pub const ACCENT: COLORREF = rgb(0x2f, 0xe0, 0xd0);
+pub const ACCENT_PRESSED: COLORREF = rgb(0x1a, 0xbf, 0xb2);
+pub const ON_ACCENT: COLORREF = rgb(0x04, 0x20, 0x1f);
+pub const RED: COLORREF = rgb(0xff, 0x6b, 0x6b);
+pub const AMBER: COLORREF = rgb(0xff, 0xc8, 0x57);
+pub const GREEN: COLORREF = rgb(0x3d, 0xdc, 0x97);
+pub const WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
+pub const SECONDARY_PRESSED: COLORREF = rgb(0x1f, 0x2e, 0x36);
 
 /// Scales a 96-DPI design value to the window's DPI.
 pub fn sc(v: i32, dpi: u32) -> i32 {
@@ -164,5 +166,71 @@ pub fn line_height(font: gdi::HFONT) -> i32 {
         gdi::SelectObject(dc, old);
         gdi::ReleaseDC(std::ptr::null_mut(), dc);
         tm.tmHeight
+    }
+}
+
+/// What a status icon means; picks its colour and glyph.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconKind {
+    /// Red circle, "!".
+    Error,
+    /// Amber circle, "!".
+    Warning,
+    /// Aqua circle, "i".
+    Info,
+    /// Green circle, check mark.
+    Success,
+}
+
+/// Large round status icon centred on (`cx`, `cy`) with diameter `d`.
+///
+/// # Safety
+/// `hdc` must be a valid device context.
+pub unsafe fn status_icon(hdc: gdi::HDC, cx: i32, cy: i32, d: i32, kind: IconKind) {
+    let (bg, fg) = match kind {
+        IconKind::Error => (RED, WHITE),
+        IconKind::Warning => (AMBER, ON_ACCENT),
+        IconKind::Info => (ACCENT, ON_ACCENT),
+        IconKind::Success => (GREEN, ON_ACCENT),
+    };
+    let r = d / 2;
+    let brush = gdi::CreateSolidBrush(bg);
+    let old_brush = gdi::SelectObject(hdc, brush as gdi::HGDIOBJ);
+    let old_pen = gdi::SelectObject(hdc, gdi::GetStockObject(gdi::NULL_PEN));
+    gdi::Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+    gdi::SelectObject(hdc, old_pen);
+    gdi::SelectObject(hdc, old_brush);
+    gdi::DeleteObject(brush as gdi::HGDIOBJ);
+
+    let u = |f: f32| (d as f32 * f).round() as i32;
+    let bar = u(0.13).max(3);
+    let dot = |y: i32| {
+        let rr = RECT { left: cx - bar / 2 - 1, top: y - bar / 2 - 1, right: cx + bar / 2 + 1, bottom: y + bar / 2 + 1 };
+        round_rect(hdc, &rr, bar, fg, None);
+    };
+    match kind {
+        IconKind::Error | IconKind::Warning => {
+            let line = RECT { left: cx - bar / 2, top: cy - u(0.27), right: cx + bar / 2, bottom: cy + u(0.07) };
+            round_rect(hdc, &line, bar / 2, fg, None);
+            dot(cy + u(0.22));
+        }
+        IconKind::Info => {
+            dot(cy - u(0.22));
+            let line = RECT { left: cx - bar / 2, top: cy - u(0.07), right: cx + bar / 2, bottom: cy + u(0.27) };
+            round_rect(hdc, &line, bar / 2, fg, None);
+        }
+        IconKind::Success => {
+            // Wide pens are round-capped and round-joined in GDI.
+            let pen = gdi::CreatePen(gdi::PS_SOLID, bar, fg);
+            let old = gdi::SelectObject(hdc, pen as gdi::HGDIOBJ);
+            let pts = [
+                windows_sys::Win32::Foundation::POINT { x: cx - u(0.22), y: cy + u(0.01) },
+                windows_sys::Win32::Foundation::POINT { x: cx - u(0.06), y: cy + u(0.17) },
+                windows_sys::Win32::Foundation::POINT { x: cx + u(0.23), y: cy - u(0.15) },
+            ];
+            gdi::Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+            gdi::SelectObject(hdc, old);
+            gdi::DeleteObject(pen as gdi::HGDIOBJ);
+        }
     }
 }
