@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from . import launchers
 from . import signatures as sig
 from .analysis.context import AnalysisContext
 
@@ -38,8 +39,12 @@ def java_processes(processes: dict | None) -> list[dict]:
 
 
 def looks_like_minecraft(cmdline: str | None) -> bool:
+    """A game JVM (not a launcher's own JVM such as TLauncher's UI, whose
+    class path also mentions ``.minecraft``)."""
     low = (cmdline or "").lower()
-    return any(m in low for m in sig.MINECRAFT_CMDLINE_MARKERS)
+    if not any(m in low for m in sig.MINECRAFT_CMDLINE_MARKERS):
+        return False
+    return not launchers.is_launcher_ui(cmdline)
 
 
 #: Shown at the bottom of the scanner window and as a banner in the panel.
@@ -95,7 +100,9 @@ def game_dirs(processes: dict | None) -> list[str]:
 
 
 def all_game_dirs(ctx: AnalysisContext) -> list[str]:
-    dirs = ["%APPDATA%\\.minecraft", "%APPDATA%\\.tlauncher\\legacy\\Minecraft\\game"]
+    """Default game directories of the common launchers plus the game
+    directories of running instances."""
+    dirs = list(launchers.DEFAULT_GAME_DIRS)
     for d in game_dirs(ctx.stage_raw("processes")):
         if d.lower() not in {x.lower() for x in dirs}:
             dirs.append(d)
@@ -350,28 +357,37 @@ def _registry(ctx: AnalysisContext) -> dict:
     }
 
 
-def _read_files(ctx: AnalysisContext) -> dict:
-    patterns = [
-        "%SystemRoot%\\System32\\drivers\\etc\\hosts",
-        "%SystemRoot%\\appcompat\\pca\\PcaAppLaunchDic.txt",
-        "%SystemRoot%\\appcompat\\pca\\PcaGeneralDb0.txt",
-        "%SystemRoot%\\appcompat\\pca\\PcaGeneralDb1.txt",
+def read_file_patterns(ctx: AnalysisContext) -> list[tuple[str, int]]:
+    """``(pattern, newest N)`` in priority order: the agent stops at the file
+    budget, so logs of the running game and the default launchers come
+    first, crash reports (often many and old) last."""
+    patterns: list[tuple[str, int]] = [
+        ("%SystemRoot%\\System32\\drivers\\etc\\hosts", 0),
+        ("%SystemRoot%\\appcompat\\pca\\PcaAppLaunchDic.txt", 0),
+        ("%SystemRoot%\\appcompat\\pca\\PcaGeneralDb0.txt", 0),
+        ("%SystemRoot%\\appcompat\\pca\\PcaGeneralDb1.txt", 0),
     ]
-    for g in all_game_dirs(ctx):
-        patterns += [
-            f"{g}\\logs\\latest.log",
-            f"{g}\\launcher_profiles.json",
-            f"{g}\\TlauncherProfiles.json",
-            f"{g}\\tlauncher-2.0.properties",
-            f"{g}\\versions\\*\\*.json",
-            f"{g}\\crash-reports\\*.txt",
-        ]
+    dirs = all_game_dirs(ctx)
+    patterns += [(f"{g}\\logs\\latest.log", 0) for g in dirs]
+    patterns += list(launchers.GAME_LOG_PATTERNS)
+    patterns += [(f"{g}\\{name}", 0) for g in dirs for name in launchers.GAME_DIR_PROFILE_FILES]
+    patterns += list(launchers.CONFIG_PATTERNS)
+    patterns += [(f"{g}\\versions\\*\\*.json", 0) for g in dirs]
+    patterns += [(f"{g}\\crash-reports\\*.txt", 5) for g in dirs]
+    patterns += list(launchers.CRASH_REPORT_PATTERNS)
+    seen: set[str] = set()
+    return [(p, n) for p, n in patterns if not (p.lower() in seen or seen.add(p.lower()))]
+
+
+def _read_files(ctx: AnalysisContext) -> dict:
+    patterns = read_file_patterns(ctx)
     return {
         "kind": "read_files",
-        "patterns": patterns,
-        "max_files": 160,
+        "patterns": [p for p, _ in patterns],
+        "newest_per_pattern": [n for _, n in patterns],
+        "max_files": 240,
         "max_bytes_per_file": 1024 * 1024,
-        "max_total_bytes": 32 * 1024 * 1024,
+        "max_total_bytes": 40 * 1024 * 1024,
     }
 
 

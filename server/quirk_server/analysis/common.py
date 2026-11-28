@@ -145,6 +145,9 @@ def relevant_deletion(path: str) -> bool:
     executables there all the time); cheat-named files are judged separately
     wherever they are."""
     low = path.lower().replace("/", "\\")
+    if "\\" not in low:
+        # folder unknown (deleted with it): only jars count, updaters rarely delete those
+        return low.endswith(".jar")
     if "\\$recycle.bin\\" in low:
         return True
     if any(h in low for h in _GAME_HINTS):

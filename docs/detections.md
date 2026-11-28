@@ -45,15 +45,15 @@ Agents not running as administrator are refused at the handshake.
 
 | Check | Level |
 |---|---|
-| Cheat client name in the Minecraft `--version` / `--gameDir` | detect |
+| Cheat client name in the Minecraft `--version` / `--gameDir` (the Windows account folder is ignored; in player-named instance folders only distinctive names count) | detect |
 | Running program disguised as a data file (`.png`, `.mp3`, `.txt`, …) | detect |
 | Windows system binary name running outside `C:\Windows` | detect |
 | Invisible / bidirectional characters in a process file name | detect |
 | Process name matches a distinctive cheat/loader/cleaner name | detect |
 | Command line targets the running javaw PID (non-screenshare tool) | detect |
-| `-javaagent` / `-agentpath` not from a known launcher (cheat-named agent → detect) | warning |
+| `-javaagent` / `-agentpath` not from a known launcher; launcher agents are accepted only by exact name plus location or launch context (authlib-injector, Modrinth `theseus.jar` with its main class, FTB App agents, Badlion `native-modules\badlion_js.dll`), see [launchers.md](launchers.md); cheat-named agent → detect | warning |
 | Debugger / memory editor running | warning |
-| Program with an unusual extension; standalone `java -jar` (cheat-named → detect) | warning / info |
+| Program with an unusual extension; standalone `java -jar` (launcher jars such as TLauncher, SKLauncher, ATLauncher, Technic exempt; cheat-named → detect) | warning / info |
 
 ## Game internals (JVM probe)
 
@@ -198,6 +198,12 @@ Shared rules for every execution trace:
 | Launcher profile or installed version with a cheat client version id | detect |
 | Game connected through a local proxy (`Connecting to 127.0.0.1`); launcher/version profile adds a Java agent; version with an unknown main class | warning |
 | Accounts seen in logs, custom hosts entries, modded main classes | info |
+
+Covers the log, crash report and profile locations of Lunar, Badlion, Feather, LabyMod, Prism / MultiMC / PolyMC, CurseForge,
+Modrinth App, ATLauncher, GDLauncher, FTB App, Technic, Legacy Launcher and HMCL version isolation ([launchers.md](launchers.md)).
+The "Java agent in a launcher profile" check also reads Prism `instance.cfg`, CurseForge `minecraftinstance.json`,
+ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` and Microsoft Store profiles.
+
 | Impact client libraries in the game folder | detect |
 | Baritone libraries (`libraries/cabaletta`) in the game folder | detect |
 | X-Ray libraries; `baritone` settings folder in the game directory (Baritone ran at some point) | warning |
@@ -222,7 +228,7 @@ Shared rules for every execution trace:
 | Check | Level |
 |---|---|
 | Cheat-named program that was run and is now deleted; cheat-named file loaded by Java and now deleted | detect |
-| Other file loaded by Java that no longer exists | warning |
+| Other file loaded by Java that no longer exists (not launcher per-launch files: Modrinth `theseus.jar`, extracted natives) | warning |
 | Executed files that no longer exist | info |
 
 ## Not implemented (yet)

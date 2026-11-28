@@ -28,6 +28,7 @@ from collections import defaultdict
 from urllib.parse import unquote
 
 from .. import jvm_signatures as js
+from .. import launchers
 from .. import signatures as sig
 from ..modcheck import rules as modrules
 from ..modcheck.names import CHEAT_CLIENT
@@ -239,8 +240,9 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
     agents = r.get("agents") or {}
     tr_rows = []
     if agents.get("instrumentation_loaded"):
-        on_cmdline = bool(re.search(r"-javaagent|-agentpath|-agentlib", cmdline, re.IGNORECASE))
-        allowed = on_cmdline and any(a in cmdline.lower() for a in sig.JAVA_AGENT_ALLOW)
+        cmd_agents = re.findall(r"(-javaagent|-agentpath|-agentlib)[:=]?(\"[^\"]+\"|\S+)", cmdline, re.IGNORECASE)
+        on_cmdline = bool(cmd_agents)
+        allowed = on_cmdline and all(launchers.agent_allowed(t, v, {"cmdline": cmdline}) for t, v in cmd_agents)
         for t in agents.get("transformers") or []:
             src = t.get("source")
             loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else ""
@@ -253,8 +255,9 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
             rep.add("warning", "Java agent attached while the game was running",
                     f"{label}: the Java instrumentation API is active but the launch command has no -javaagent. "
                     f"{len(tr_rows)} class transformer(s).", "agent")
-        elif not allowed:
-            rep.add("info", "Java agent on the launch command", f"{label}: {len(tr_rows)} class transformer(s).", "agent")
+        else:
+            what = "Launcher Java agent" if allowed else "Java agent on the launch command"
+            rep.add("info", what, f"{label}: {len(tr_rows)} class transformer(s).", "agent")
     rep.table(f"Class transformers, {label}", ["Transformer", "Jar", "Loader", "Retransform"], tr_rows, open=bool(tr_rows))
 
     # -- jars outside the game folders --------------------------------------------

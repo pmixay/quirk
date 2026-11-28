@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from .. import launchers
 from .. import signatures as sig
 from ..plan import _arg_value, java_processes, looks_like_minecraft
 from ..report import StageReport
@@ -15,13 +16,47 @@ CLIENT_VERSION_TOKENS = {
     "nursultan", "celestial", "akrien", "wexside", "expensive", "neverhook", "deadcode", "doomsday", "rusherhack",
     "thunderhack", "konas", "salhack", "kami", "jigsaw", "huzuni", "wolfram", "bleachhack", "vape", "astolfo",
 }
+#: Client names that are also ordinary words (or common modpack name parts).
+#: Inside a user- or pack-named instance folder they do not count.
+WEAK_CLIENT_TOKENS = {"impact", "future", "sigma", "rise", "inertia", "vape", "kami", "jigsaw", "wolfram", "expensive",
+                      "doomsday", "celestial", "meteor", "astolfo"}
 _PSEUDO = {"system", "registry", "secure system", "memory compression", "idle", "memcompression", "[system process]"}
-_LAUNCHER_JARS = ("tlauncher", "legacylauncher", "sklauncher", "multimc", "prism", "atlauncher", "technic",
-                  "minecraft-launcher", "launcher.jar", "hmcl", "polymc", "fjord", "gdlauncher", "bootstrap")
+_USER_SEGMENT = re.compile(r"^((?:\\\\\?\\)?[a-z]:\\users\\)[^\\]+", re.IGNORECASE)
 
 
 def _version_tokens(text: str) -> set[str]:
     return set(re.split(r"[^a-z0-9]+", text.lower())) & CLIENT_VERSION_TOKENS
+
+
+def _game_dir_tokens(game_dir: str) -> set[str]:
+    """Cheat client names in a ``--gameDir``. The instance folder name of an
+    instance launcher (Modrinth, CurseForge, Prism, Lunar profiles...) is
+    chosen by the player or the pack author, so ordinary words there
+    ("Rise of ...", "Future ...") are ignored; distinctive names still count."""
+    # The Windows account name is in every default game dir (C:\Users\<name>\...).
+    game_dir = _USER_SEGMENT.sub(r"\1", game_dir.replace("/", "\\"))
+    split = launchers.instance_segment(game_dir)
+    if not split:
+        return _version_tokens(game_dir)
+    prefix, instance, rest = split
+    return _version_tokens(prefix + rest) | (_version_tokens(instance) - WEAK_CLIENT_TOKENS)
+
+
+def _jvm_agents(cmdline: str) -> list[tuple[str, str]]:
+    """``(term, value)`` for every agent / boot class path option, from
+    quote-aware tokens (paths with spaces stay whole)."""
+    out: list[tuple[str, str]] = []
+    for tok in launchers.split_cmdline(cmdline)[1:]:
+        low = tok.lower()
+        for term in sig.JAVA_AGENT_TERMS:
+            if low.startswith(term):
+                value = tok[len(term):]
+                if term != "-xbootclasspath" and value[:1] in (":", "="):
+                    value = value[1:]
+                if value:
+                    out.append((term, value))
+                break
+    return out
 
 
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
@@ -42,29 +77,31 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         cmd = p.get("cmdline") or ""
         low = cmd.lower()
         version = _arg_value(cmd, "--version") or ""
-        toks = _version_tokens(version) | _version_tokens(_arg_value(cmd, "--gameDir") or "")
+        game_dir = _arg_value(cmd, "--gameDir") or ""
+        toks = _version_tokens(version) | _game_dir_tokens(game_dir)
         if toks:
             rep.add("detect", "Cheat client name in the Minecraft launch arguments",
-                    f"PID {p['pid']}: version {version!r} contains {', '.join(sorted(toks))}.", "java")
-        for term in sig.JAVA_AGENT_TERMS:
-            for m in re.finditer(re.escape(term) + r"[:=]?(\"[^\"]+\"|\S+)", cmd, re.IGNORECASE):
-                value = m.group(1).strip('"')
-                if term == "-xbootclasspath":
-                    sev = "warning"
-                elif any(a in value.lower() for a in sig.JAVA_AGENT_ALLOW):
-                    continue
-                else:
-                    sev = "warning"
-                hit = match_exec_name(value.split("=")[0])
-                if any(h.severity == "detect" for h in hit):
-                    sev = "detect"
-                rep.add(sev, f"Java agent / boot class path in PID {p['pid']}", f"{term}{value}", "java")
+                    f"PID {p['pid']}: version {version!r}, game directory {game_dir!r} contain {', '.join(sorted(toks))}.",
+                    "java")
+        for term, value in _jvm_agents(cmd):
+            if term == "-xbootclasspath":
+                sev = "warning"
+            elif launchers.agent_allowed(term, value, p):
+                continue
+            else:
+                sev = "warning"
+            hit = match_exec_name(launchers.agent_path(value))
+            if any(h.severity == "detect" for h in hit):
+                sev = "detect"
+            rep.add(sev, f"Java agent / boot class path in PID {p['pid']}", f"{term}{value}", "java")
         if "-jar" in low.split() or " -jar " in low:
             jar = (_arg_value(cmd, "-jar") or "").strip('"')
-            if jar and not any(l in jar.lower() for l in _LAUNCHER_JARS) and not looks_like_minecraft(cmd):
-                hit = match_exec_name(jar)
-                sev = "detect" if any(h.severity == "detect" for h in hit) else "info"
-                rep.add(sev, "Java process runs a standalone jar", f"PID {p['pid']}: {jar}", "java")
+            if jar and not looks_like_minecraft(cmd):
+                cheat = any(h.severity == "detect" for h in match_exec_name(jar))
+                # Launcher jars (TLauncher, SKLauncher, ATLauncher...) are normal,
+                # unless the jar carries a distinctive cheat name.
+                if cheat or not launchers.is_launcher_ui(cmd):
+                    rep.add("detect" if cheat else "info", "Java process runs a standalone jar", f"PID {p['pid']}: {jar}", "java")
 
     # -- every process ---------------------------------------------------------
     for p in procs:
@@ -103,9 +140,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     rep.table(
         "Java processes",
-        ["PID", "Name", "Started (UTC)", "Minecraft", "Command line"],
-        [[p["pid"], p.get("name"), fmt_ts(p.get("start_time_unix")), "yes" if looks_like_minecraft(p.get("cmdline")) else "",
-          (p.get("cmdline") or "")[:1500]] for p in javas],
+        ["PID", "Name", "Started (UTC)", "Minecraft", "Launcher (best guess)", "Main class", "Java", "Command line"],
+        [[p["pid"], p.get("name"), fmt_ts(p.get("start_time_unix")), _role(p), _launcher_name(p),
+          launchers.main_class(p.get("cmdline")) or "", p.get("path") or "", (p.get("cmdline") or "")[:1500]] for p in javas],
         open=True,
     )
     rep.table("Notable processes (flagged or running from user folders)", ["PID", "Name", "Path", "Started (UTC)", "Reasons"], suspicious)
@@ -117,6 +154,17 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         cap=600,
     )
     return rep
+
+
+def _role(p: dict) -> str:
+    if launchers.is_launcher_ui(p):
+        return "launcher"
+    return "yes" if looks_like_minecraft(p.get("cmdline")) else ""
+
+
+def _launcher_name(p: dict) -> str:
+    found = launchers.identify(p)
+    return found.name if found else ""
 
 
 def process_names(raw: dict | None) -> set[str]:

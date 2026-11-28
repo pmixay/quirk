@@ -47,10 +47,21 @@ BASE_ROOTS: tuple[tuple[str, int], ...] = (
     ("%APPDATA%\\MultiMC\\instances", 5),
     ("%LOCALAPPDATA%\\MultiMC\\instances", 5),
     ("%USERPROFILE%\\curseforge\\minecraft\\Instances", 4),
-    ("%USERPROFILE%\\.lunarclient\\profiles", 5),
+    ("%USERPROFILE%\\Documents\\curseforge\\minecraft\\Instances", 4),  # CurseForge moved to Documents
+    ("%USERPROFILE%\\curseforge\\minecraft\\Install", 3),  # CurseForge's vanilla-launcher dir (versions/<id>/)
+    # Lunar Client game dirs: profiles\<name>[\<major>]\mods\fabric-<ver>\x.jar,
+    # Modrinth-imported profiles go one level deeper.
+    ("%USERPROFILE%\\.lunarclient\\profiles", 6),
+    # LabyMod 4 loads Fabric mods from labymod-neo\fabric\<ver>\mods (depth 4
+    # below .minecraft, deeper than the .minecraft root reaches).
+    ("%APPDATA%\\.minecraft\\labymod-neo\\fabric", 3),
     ("%APPDATA%\\ATLauncher\\instances", 4),
     ("%LOCALAPPDATA%\\GDLauncher\\instances", 4),
+    ("%APPDATA%\\gdlauncher_next\\instances", 4),  # GDLauncher (old Electron app)
     ("%APPDATA%\\gdlauncher_carbon\\data\\instances", 5),  # new: GDLauncher Carbon
+    ("%LOCALAPPDATA%\\.ftba\\instances", 4),  # FTB App
+    ("%APPDATA%\\.ftba\\instances", 4),  # FTB App (seen under Roaming too)
+    ("%APPDATA%\\CCBlueX\\LiquidLauncher", 4),  # LiquidBounce's own launcher (cheat)
     ("%APPDATA%\\ModrinthApp\\profiles", 4),  # new: Modrinth App
     ("%APPDATA%\\com.modrinth.theseus\\profiles", 4),  # new: Modrinth App (old path)
     ("%APPDATA%\\hmcl", 4),
