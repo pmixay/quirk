@@ -14,14 +14,28 @@ invalidates cached rule results (see :mod:`.cache`).
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import astuple, dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from ..report import severity_rank
-from .names import BANNED_UTILITY, CHEAT_CLIENT, NAME_RULES, STRONG, WEAK, strong_cheat_tokens
+from .names import (
+    ALLOW_MODIDS,
+    BANNED_UTILITY,
+    CHEAT_CLIENT,
+    CORROBORATING,
+    NAME_RULES,
+    NEGATIVE,
+    STRONG,
+    WEAK,
+    brand_tokens,
+    parse_name,
+)
 
 #: Bump for behaviour changes in the checker code that the tables below do
 #: not capture.
-ANALYZER_REVISION = 1
+ANALYZER_REVISION = 2
 
 INFO, WARNING, DETECT = "info", "warning", "detect"
 LEVELS = (INFO, WARNING, DETECT)
@@ -101,15 +115,16 @@ PACKAGE_SIGNATURES: tuple[PackageSig, ...] = (
     PackageSig("net/xolt/freecam/", "Freecam", U, True, WARNING),
     PackageSig("fi/dy/masa/tweakeroo/", "Tweakeroo", U, True, WARNING),
     PackageSig("kaptainwutax/seedcracker", "SeedCrackerX", U, True, WARNING),
-    PackageSig("xaeroplus/", "XaeroPlus", U, True, WARNING),
     PackageSig("net/earthcomputer/clientcommands/", "clientcommands", U, True, WARNING),
     PackageSig("io/github/itzispyder/clickcrystals/", "ClickCrystals", U, True, WARNING),
 )
 
-#: Compact names of distinctive cheat clients, searched inside entry paths.
-#: In a *directory* segment (``ru/nursultan/...``, ``assets/wexside/...``) the
-#: hit is treated like a package path; in a file name only, as a warning.
-BRAND_TOKENS: tuple[str, ...] = strong_cheat_tokens(6)
+#: ``(compact, mode)`` of distinctive cheat-client brands, searched inside
+#: entry paths. In a *directory* segment (``ru/nursultan/...``,
+#: ``assets/wexside/...``) the hit is treated like a package path; in a file
+#: name only, as a warning. ``csub`` brands match inside a segment, ``token``
+#: brands only as whole tokens of it.
+BRAND_TOKENS: tuple[tuple[str, str], ...] = brand_tokens(6)
 
 # ---------------------------------------------------------------------------
 # Cheat-module class names (KillAura.class, TriggerBot.class, ...)
@@ -174,15 +189,20 @@ POPULAR_MODS: tuple[PopularMod, ...] = (
 # META-INF/jars, (Neo)Forge JarJar META-INF/jarjar, ...).
 # ---------------------------------------------------------------------------
 
-JIJ_PREFIXES: tuple[str, ...] = ("meta-inf/jars/", "meta-inf/jarjar/", "meta-inf/libraries/", "meta-inf/versions/")
+JIJ_PREFIXES: tuple[str, ...] = (
+    "meta-inf/jars/", "meta-inf/jarjar/", "meta-inf/jar-jar/", "meta-inf/embeddedjars/", "meta-inf/libraries/",
+    "meta-inf/versions/",
+)
 
 # ---------------------------------------------------------------------------
 # Policy rules
 # ---------------------------------------------------------------------------
 
-#: Ported from the old checker: Xaero's Minimap at or above this version is
-#: flagged for the moderator.
+#: Xaero's Minimap at or above this version (25.3.0, Dec 2025: server-enforced
+#: config profiles) is reported as an info fact: radar and cave mode depend on
+#: the server profile. Identified by mod id only.
 XAERO_MIN_VERSION: tuple[int, int, int] = (25, 3, 0)
+XAERO_MOD_IDS: tuple[str, ...] = ("xaerominimap",)
 
 # ---------------------------------------------------------------------------
 # Levels
@@ -222,23 +242,52 @@ HEURISTIC_LEVELS: dict[str, str] = {
     "zip_broken": WARNING,  # not a readable zip: renamed binary or damaged download
     "spoof": WARNING,  # claims a popular mod, exact file unknown, code packages absent / not checkable
     "spoof_fork": INFO,  # claims a popular mod, exact file unknown, but its code packages are present
-    "rename_disguise": WARNING,  # file named like a popular mod, metadata says otherwise
-    "rename_mismatch": INFO,  # file name unrelated to the mod's metadata
-    "double_extension": INFO,  # x.jar.jar
-    "nested_nonstandard": INFO,  # embedded jar outside META-INF/jars|jarjar
+    "impersonation": WARNING,  # file named exactly like a popular mod, metadata of an unrelated one
+    "rename_mismatch": INFO,  # file name unrelated to the mod's metadata ("name mismatch")
+    "double_extension": INFO,  # x.jar.jar (table note: only escalates other signals)
+    "nested_nonstandard": INFO,  # embedded jar outside the jar-in-jar folders (table note)
     "module_names": WARNING,  # >= MODULE_MIN_DISTINCT cheat-module class names
     "module_names_plugin": INFO,  # same inside a server plugin (anti-cheat)
     "no_metadata": INFO,  # classes but no mod metadata (table note only)
-    # Info, not warning: current Xaero's Minimap releases are all >= 25.3, so a
-    # warning would make every up-to-date player "suspicious". Moderators of
-    # servers that restrict it still see it in the findings and tables.
-    "xaero": INFO,
+    "xaero": INFO,  # policy fact, never a flag
     "truncated": WARNING,  # jar cap reached: could hide jars
 }
 
 
 def name_level(category: str, strength: str, field: str) -> str | None:
     return NAME_LEVELS.get((category, strength), {}).get(field)
+
+
+# ---------------------------------------------------------------------------
+# Popular mods for the impersonation signal: top-2000 Modrinth mods by
+# downloads (slug, title) plus real mod ids (data/popular_mods.json).
+# ---------------------------------------------------------------------------
+
+POPULAR_DATA_FILE = Path(__file__).with_name("data") / "popular_mods.json"
+#: Identities shorter than this are not used (too generic).
+POPULAR_MIN_IDENTITY = 3
+
+
+@lru_cache(maxsize=1)
+def popular_identities() -> dict[str, str]:
+    """``identity -> display name`` of popular mods (slug, title and mod ids)."""
+    out: dict[str, str] = {}
+    try:
+        rows = json.loads(POPULAR_DATA_FILE.read_text(encoding="utf-8")).get("mods", [])
+    except (OSError, ValueError):
+        rows = []
+    for slug, title, mod_ids in rows:
+        display = title or slug
+        for name in (slug, title, *mod_ids):
+            if not name:
+                continue
+            for ident in parse_name(name).identities:
+                if len(ident) >= POPULAR_MIN_IDENTITY:
+                    out.setdefault(ident, display)
+    # OptiFine release names: "OptiFine_1.16.5_HD_U_G8"
+    for ident in ("optifinehd", "optifinehdu"):
+        out.setdefault(ident, "OptiFine")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +309,10 @@ def _ruleset_version() -> str:
         [astuple(p) for p in POPULAR_MODS],
         JIJ_PREFIXES,
         XAERO_MIN_VERSION,
+        XAERO_MOD_IDS,
+        sorted(NEGATIVE),
+        sorted(CORROBORATING),
+        sorted(ALLOW_MODIDS),
         sorted((k, sorted(v.items(), key=lambda kv: kv[0])) for k, v in NAME_LEVELS.items()),
         sorted(HEURISTIC_LEVELS.items()),
     )

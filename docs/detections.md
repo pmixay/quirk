@@ -88,13 +88,23 @@ Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by h
 | Hash DB `hack`; moderator "cheat" override | detect |
 | Cheat package path inside the jar (LiquidBounce, Meteor, Wurst, BleachHack, …, also shaded) | detect |
 | Distinctive cheat brand in an entry folder (`ru/nursultan/…`) or in the jar's own mod id / name / main class | detect |
-| Weaker cheat-name hits (file name, generic brand words); ≥ 3 cheat-module class names (KillAura…) outside server plugins | warning |
+| Weaker cheat-name hits (file name only, medium-severity clients); ≥ 3 cheat-module class names (KillAura…) outside server plugins | warning |
+| Ordinary-word client names (e.g. a client called like a common English word) without a corroborating word (`client`, `hack`, `recode`…) or a cheat package | info (review hint) |
+| Name hit next to an anti-cheat word (`anti`, `detect`, `snitch`…) or on an allowlisted mod id | info (review hint) |
 | Claims a popular mod (Sodium, Iris, Fabric API…) but the exact file is unknown and its code is missing | warning |
-| File named like a popular mod but containing another one; jar that is not a valid zip | warning |
-| Banned-utility mods (Freecam, X-Ray, Baritone, inventory tweaks… — server policy) | warning (info when hash-DB clean) |
+| File named exactly like a popular mod whose metadata is unrelated (impersonation); jar that is not a valid zip | warning |
+| Banned-utility mods (Freecam, X-Ray, Baritone, inventory tweaks, server policy) with an unknown file | warning |
+| Banned-utility mods whose exact file is in the hash DB as normal or published on Modrinth | info |
 | Jar cap reached (filler jars could hide a cheat) | warning |
-| Fork of a popular mod with its code present; file name unrelated to metadata; `.jar.jar`; embedded jar outside `META-INF/jars`; Xaero's Minimap ≥ 25.3.0 | info |
-| Unknown to hash DB and Modrinth / unverified | info (table with how many scans saw the file) |
+| Fork of a popular mod with its code present; file name unrelated to metadata (name mismatch); Xaero's Minimap ≥ 25.3.0 (by mod id `xaerominimap`) | info |
+| Jars that could not be checked at all (Modrinth off or unreachable) | info (one finding per scan) |
+| Unknown to hash DB and Modrinth | table only (with how many scans saw the file) |
+| `.jar.jar`; nested jar outside the jar-in-jar folders | table note |
+
+Name rules run on every scan (they use the file name, so they are not cached). `${name}` and
+"Example Mod" placeholders count as no identity; file names are URL-decoded and `(1)` / `- Copy`
+suffixes are ignored. The corpus test (`server/tests/test_modcheck_corpus.py`) checks 2,849 legit mods
+(none above info), 272 cheats (all caught) and 8 ambiguous mods (at most info).
 
 Fabric/Forge jar-in-jar (`META-INF/jars`, `META-INF/jarjar`) is normal and never flagged; versioned file
 names (`sodium-fabric-0.5.8+mc1.20.1.jar` vs "Sodium") are not "renamed". The false-positive review of

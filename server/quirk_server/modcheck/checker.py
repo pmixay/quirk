@@ -1,25 +1,29 @@
 """Server-side mod analysis of the agent's raw ``ModScanResult``.
 
-Order of checks per jar (identical files are grouped by content hash):
+Order of evidence per jar (identical files are grouped by content hash),
+following docs/modcheck-fp-analysis.md:
 
 1. moderator override (``modcheck_overrides``): ``clean`` stops, ``cheat`` detects;
 2. Fluddy hash DB by MD5: ``hack`` detects; ``normal`` finishes the jar as
-   clean — no further checks can raise it. Policy facts (banned-utility
+   clean and no further check can raise it. Policy facts (banned-utility
    identity, Xaero's Minimap version; the DB lists e.g. Freecam as
-   ``normal``) are kept as *info* so moderators of servers that ban those
-   mods still see them without the scan becoming suspicious;
+   ``normal``) stay visible as *info*;
 3. Modrinth by SHA-512 (SHA-1 when that is all there is), cached; ``found``
-   means a published file: cheat-*name* hits are downgraded one level and
-   path heuristics are skipped; errors make the jar "unverified", never
-   suspicious;
+   means a published file: cheat-name hits drop one level, policy facts are
+   info and path heuristics are skipped; errors make the jar "unverified",
+   never suspicious; "not on Modrinth" is context, not a finding;
 4. content rules (cached per hash + ruleset + reported contents): cheat
-   package paths, cheat brand names in entry paths, cheat-module class names,
-   red names in the jar's own metadata and embedded jar names, broken zips,
-   nested jars outside the jar-in-jar folders, Xaero's Minimap version;
-5. popular-mod spoofing (metadata claims e.g. Sodium, exact file unknown);
-6. per-path heuristics (never cached): red names in the file name, file
-   named like a popular mod while containing another one, file name
-   unrelated to the metadata, ``.jar.jar``.
+   package paths, cheat brand names in entry paths, cheat-module class
+   names, red names in the main class and embedded jar names, broken zips,
+   Xaero's Minimap version (info);
+5. red names in the file name, metadata name and mod id together
+   (:func:`names.match_jar`: per-entry modes, corroborating and anti-cheat
+   words, mod-id allowlist; evaluated per scan because the file name takes
+   part);
+6. popular-mod spoofing (metadata claims e.g. Sodium, exact file unknown);
+7. per-path heuristics (never cached): file named exactly like a popular mod
+   while its metadata is unrelated (impersonation), file name unrelated to the
+   metadata (name mismatch), ``.jar.jar``.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -40,7 +44,21 @@ from . import rules
 from .cache import FOUND, NOT_FOUND, CacheEntry, CacheUpdate, ModCache, Override, content_key
 from .hashdb import HACK, NORMAL, HashDB, get_hash_db
 from .modrinth import ModrinthVersion, fetch_projects, lookup_hashes
-from .names import CHEAT_CLIENT, STRONG, NameHit, coarse_tokens, match_names, rule_display
+from .names import (
+    BANNED_UTILITY,
+    CHEAT_CLIENT,
+    REVIEW,
+    STRONG,
+    VERDICT_RANK,
+    NameHit,
+    clean_file_name,
+    identity_tokens,
+    is_placeholder,
+    match_jar,
+    match_names,
+    parse_name,
+    rule_display,
+)
 from .spec import MAX_ENTRY_SAMPLES
 
 if TYPE_CHECKING:
@@ -53,7 +71,7 @@ H = rules.HEURISTIC_LEVELS
 FAMILY_ORDER = ("override", "hashdb", "package", "name", "heuristic", "spoof", "structure", "rename", "archive", "policy")
 INFO_TITLES = {
     "package": "Cheat-related names in jar contents",
-    "name": "Names resembling cheat clients",
+    "name": "Names resembling cheat clients or restricted mods",
     "heuristic": "Cheat-like class names",
     "spoof": "Unrecognised builds of popular mods",
     "structure": "Unusual jar structure",
@@ -72,7 +90,10 @@ FIELD_LABELS = {
     "archive": "archive entry",
     "modrinth": "Modrinth project",
 }
+VERDICT_LABELS = {CHEAT_CLIENT: "cheat client", BANNED_UTILITY: "banned utility", REVIEW: "review"}
 STATUS_ORDER = {"cheat": 0, "suspicious": 1, "unknown": 2, "unverified": 3, "client": 4, "clean": 5}
+VERIFIED_HASHDB = " (file is verified clean by the hash DB)"
+VERIFIED_MODRINTH = " (exact file published on Modrinth)"
 FOLDER_IGNORE = {"mods", "mod", "versions", "downloads", "desktop", "documents", ".minecraft", "minecraft", "game"}
 
 
@@ -92,6 +113,9 @@ class Signal:
     name_based: bool = False
     #: ``False``: context for the tables only, never a finding.
     finding: bool = True
+    #: ``cheat_client`` / ``banned_utility`` / ``review`` for name and package
+    #: evidence, empty for other heuristics.
+    verdict: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -107,6 +131,7 @@ class Signal:
                 subject=str(d.get("subject", "")),
                 name_based=bool(d.get("name_based", False)),
                 finding=bool(d.get("finding", True)),
+                verdict=str(d.get("verdict", "")),
             )
         except (KeyError, TypeError):
             return None
@@ -158,6 +183,11 @@ class _Group:
     @property
     def rep(self) -> Jar:
         return self.jars[0]
+
+    @property
+    def package_hit(self) -> bool:
+        """A cheat package signature matched (corroborates ordinary-word names)."""
+        return any(s.family == "package" and s.verdict == CHEAT_CLIENT for s in self.content)
 
 
 @dataclass(slots=True)
@@ -226,6 +256,12 @@ def _is_client_jar(path: str) -> bool:
     return len(parts) >= 3 and parts[-3] == "versions" and file_stem(parts[-1]) == parts[-2]
 
 
+def _identity_field(v: Any, cap: int) -> str | None:
+    """Metadata name / mod id; unreplaced templates (``${name}``, ``Example Mod``) count as absent."""
+    s = _str(v, cap)
+    return None if s is None or is_placeholder(s) else s
+
+
 def parse_jar(d: Any) -> Jar | None:
     if not isinstance(d, dict):
         return None
@@ -235,9 +271,9 @@ def parse_jar(d: Any) -> Jar | None:
     name = _str(d.get("name"), 300) or _basename(path)
     m = d.get("meta") if isinstance(d.get("meta"), dict) else {}
     meta = {
-        "name": _str(m.get("name"), 200),
+        "name": _identity_field(m.get("name"), 200),
         "version": _str(m.get("version"), 100),
-        "mod_id": _str(m.get("mod_id"), 100),
+        "mod_id": _identity_field(m.get("mod_id"), 100),
         "loader": _str(m.get("loader"), 40),
         "description": _str(m.get("description"), 300),
         "main_class": _str(m.get("main_class"), 300),
@@ -331,7 +367,12 @@ def _levenshtein(a: str, b: str) -> int:
 
 
 def _dedupe(signals: Iterable[Signal]) -> list[Signal]:
-    """One signal per (family, subject): the highest level, extra reasons appended."""
+    """One signal per (family, subject): the highest level (then the strongest
+    verdict), extra reasons appended."""
+
+    def rank(x: Signal) -> tuple[int, int]:
+        return rules.level_rank(x.level), VERDICT_RANK.get(x.verdict, -1)
+
     best: dict[tuple[str, str], Signal] = {}
     extra: dict[tuple[str, str], list[str]] = {}
     for s in signals:
@@ -340,7 +381,7 @@ def _dedupe(signals: Iterable[Signal]) -> list[Signal]:
         if cur is None:
             best[k] = s
             extra[k] = []
-        elif rules.level_rank(s.level) > rules.level_rank(cur.level):
+        elif rank(s) > rank(cur):
             extra[k].insert(0, cur.reason)
             best[k] = s
         elif s.reason != cur.reason:
@@ -349,7 +390,7 @@ def _dedupe(signals: Iterable[Signal]) -> list[Signal]:
     for k, s in best.items():
         reasons = [r for r in dict.fromkeys(extra[k]) if r and r != s.reason][:2]
         if reasons:
-            s = Signal(s.family, s.level, s.title, "; ".join([s.reason, *reasons]), s.subject, s.name_based, s.finding)
+            s = replace(s, reason="; ".join([s.reason, *reasons]))
         out.append(s)
     return out
 
@@ -368,18 +409,35 @@ def _sort_signals(signals: list[Signal]) -> list[Signal]:
 
 
 def name_signals(text: str | None, field_name: str, label: str | None = None) -> list[Signal]:
-    """Red-name hits in ``text`` as signals; ``field_name`` selects the level
-    from :data:`rules.NAME_LEVELS`, ``label`` overrides how the field is named."""
+    """Red-name hits in a single ``text`` as signals; ``field_name`` selects
+    the level from :data:`rules.NAME_LEVELS`, ``label`` overrides how the
+    field is named in the reason."""
     out: list[Signal] = []
     if not text:
         return out
     for hit in match_names(text):
-        level = rules.name_level(hit.category, hit.strength, field_name)
-        if level is None:
-            continue
-        out.append(_name_signal(hit, level, field_name, text, label))
+        s = hit_signal(hit, field_name, text, label)
+        if s is not None:
+            out.append(s)
     return out
 
+
+def jar_name_signals(jar: Jar, package_hit: bool = False, fields: tuple[str, ...] = ("file", "name", "mod_id")) -> list[Signal]:
+    """Red names in the jar's file name, metadata name and mod id, judged
+    together (corroboration, anti-cheat context and the allowlist look at all
+    three). ``fields`` limits which matches are reported."""
+    out: list[Signal] = []
+    for jh in match_jar(jar.name, jar.meta.get("name"), jar.meta.get("mod_id"), package_hit=package_hit):
+        if jh.field not in fields:
+            continue
+        s = hit_signal(jh.hit, jh.field, jh.text)
+        if s is not None:
+            out.append(s)
+    return out
+
+
+#: Review hints only make sense for a jar's own identity names.
+REVIEW_FIELDS = frozenset({"file", "name", "mod_id"})
 
 _NAME_TITLE_PREFIX = {
     DETECT: "Cheat client mod: ",
@@ -388,11 +446,30 @@ _NAME_TITLE_PREFIX = {
 }
 
 
-def _as_info(s: Signal) -> Signal:
-    """Hash-DB-clean jars are finished as clean: policy facts stay visible as info."""
+def hit_signal(hit: NameHit, field_name: str, text: str, label: str | None = None) -> Signal | None:
+    where = label or FIELD_LABELS.get(field_name, field_name)
+    reason = f"{where} '{_short(text, 80)}' matches '{hit.entry}'"
+    if hit.verdict == REVIEW:
+        if field_name not in REVIEW_FIELDS:
+            return None
+        why = f"; {hit.note}" if hit.note else ""
+        return Signal("name", INFO, f"Name similar to {hit.display} (review)", reason + why, hit.display, verdict=REVIEW)
+    level = rules.name_level(hit.category, hit.strength, field_name)
+    if level is None:
+        return None
+    reason += f" ({hit.severity} severity)"
+    if hit.category == CHEAT_CLIENT:
+        return Signal("name", level, _NAME_TITLE_PREFIX[level] + hit.display, reason, hit.display, name_based=True, verdict=CHEAT_CLIENT)
+    title = f"Banned utility: {hit.display}" if level != INFO else f"Restricted on some servers: {hit.display}"
+    return Signal("policy", level, title, reason, hit.display, verdict=BANNED_UTILITY)
+
+
+def _as_info(s: Signal, why: str) -> Signal:
+    """Verified jars are finished as clean: policy facts stay visible as info."""
     if s.level == INFO:
         return s
-    return Signal(s.family, INFO, s.title, s.reason + " (file is verified clean by the hash DB)", s.subject, s.name_based, s.finding)
+    title = s.title.replace("Banned utility: ", "Restricted on some servers: ")
+    return replace(s, level=INFO, title=title, reason=s.reason + why)
 
 
 def _downgraded(s: Signal, note: str) -> Signal:
@@ -402,16 +479,7 @@ def _downgraded(s: Signal, note: str) -> Signal:
         if title.startswith(prefix):
             title = _NAME_TITLE_PREFIX[level] + title[len(prefix) :]
             break
-    return Signal(s.family, level, title, s.reason + note, s.subject, s.name_based, s.finding)
-
-
-def _name_signal(hit: NameHit, level: str, field_name: str, text: str, label: str | None = None) -> Signal:
-    where = label or FIELD_LABELS.get(field_name, field_name)
-    reason = f"{where} '{_short(text, 80)}' matches '{hit.entry}' ({hit.strength} name)"
-    if hit.category == CHEAT_CLIENT:
-        return Signal("name", level, _NAME_TITLE_PREFIX[level] + hit.display, reason, hit.display, name_based=True)
-    title = f"Banned utility: {hit.display}" if level != INFO else f"Restricted on some servers: {hit.display}"
-    return Signal("policy", level, title, reason, hit.display)
+    return replace(s, level=level, title=title, reason=s.reason + note)
 
 
 # ---------------------------------------------------------------------------
@@ -425,39 +493,49 @@ def _prefix_hit(entry: str, sig: rules.PackageSig) -> bool:
     return not sig.anchored and ("/" + sig.prefix) in entry
 
 
-_VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+_TRIPLE_RE = re.compile(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d.])")
+_PAIR_RE = re.compile(r"(?<![\d.])(\d+)\.(\d+)(?![\d.])")
 
 
 def xaero_version(text: str | None) -> tuple[int, int, int] | None:
-    """First version-like triple with a major >= 10 (Xaero's numbering;
-    skips Minecraft versions such as 1.21.4)."""
-    for m in _VERSION_RE.finditer(text or ""):
-        v = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
-        if v[0] >= 10:
-            return v
+    """The mod's own version from a metadata version string: the *last*
+    ``X.Y.Z`` (``1.21.11-25.3.5`` -> 25.3.5, ``fabric-26.3-26.6.2`` -> 26.6.2),
+    else the last ``X.Y``."""
+    t = text or ""
+    triples = _TRIPLE_RE.findall(t)
+    if triples:
+        return tuple(int(x) for x in triples[-1])  # type: ignore[return-value]
+    pairs = _PAIR_RE.findall(t)
+    if pairs:
+        return (int(pairs[-1][0]), int(pairs[-1][1]), 0)
     return None
 
 
 def _is_xaero_minimap(meta: dict[str, Any]) -> bool:
-    mid = (meta.get("mod_id") or "").lower()
-    nm = (meta.get("name") or "").lower()
-    return mid.startswith("xaerominimap") or ("xaero" in nm and "minimap" in nm)
+    """Xaero's Minimap itself, by mod id only (not the Fair-Play edition,
+    World Map, XaeroPlus, XaeroLib or addons)."""
+    return (meta.get("mod_id") or "").strip().lower() in rules.XAERO_MOD_IDS
 
 
-def _xaero_signal(meta: dict[str, Any], version: tuple[int, int, int], source: str) -> Signal | None:
+def _xaero_signal(meta: dict[str, Any], version: tuple[int, int, int]) -> Signal | None:
     if version < rules.XAERO_MIN_VERSION:
         return None
-    mid = (meta.get("mod_id") or "").lower()
-    edition = " (Fair-Play edition)" if "fair" in mid or "fair" in (meta.get("name") or "").lower() else ""
     v = ".".join(map(str, version))
     floor = ".".join(map(str, rules.XAERO_MIN_VERSION))
     return Signal(
         "policy",
         H["xaero"],
         f"Xaero's Minimap {floor}+",
-        f"Xaero's Minimap{edition} version {v} (from {source}) is at or above {floor}",
+        f"Xaero's Minimap version {v} (metadata): radar and cave mode depend on the server's config profile",
         "xaero",
     )
+
+
+def _brands_in(segment: str) -> list[str]:
+    """Distinctive cheat brands in one entry-path segment (csub brands inside
+    it, token brands only as whole tokens)."""
+    p = parse_name(segment)
+    return [t for t, mode in rules.BRAND_TOKENS if (t in p.compact if mode == "csub" else t in p.joins)]
 
 
 def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Signal]:
@@ -487,10 +565,11 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
             hit = "main class " + (meta.get("main_class") or "")
         if hit is None:
             continue
+        where = f"contains {sig.prefix} ({_short(original.get(hit, hit))})"
         if sig.category == CHEAT_CLIENT:
-            sigs.append(Signal("package", sig.level, f"Cheat client code: {sig.display}", f"contains {sig.prefix} ({_short(original.get(hit, hit))})", sig.display))
+            sigs.append(Signal("package", sig.level, f"Cheat client code: {sig.display}", where, sig.display, verdict=CHEAT_CLIENT))
         else:
-            sigs.append(Signal("policy", sig.level, f"Banned utility: {sig.display}", f"contains {sig.prefix} ({_short(original.get(hit, hit))})", sig.display))
+            sigs.append(Signal("policy", sig.level, f"Banned utility: {sig.display}", where, sig.display, verdict=BANNED_UTILITY))
 
     # 2. distinctive cheat names inside entry paths
     in_dir: dict[str, str] = {}
@@ -498,24 +577,23 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
     for s in samples:
         parts = s.split("/")
         for seg in parts[:-1]:
-            c = _compact(seg)
-            for t in rules.BRAND_TOKENS:
-                if t in c:
-                    in_dir.setdefault(t, s)
-        base = _compact(parts[-1].rsplit(".", 1)[0])
-        for t in rules.BRAND_TOKENS:
-            if t in base:
-                in_file.setdefault(t, s)
+            for t in _brands_in(seg):
+                in_dir.setdefault(t, s)
+        for t in _brands_in(parts[-1].rsplit(".", 1)[0]):
+            in_file.setdefault(t, s)
     for t, s in in_dir.items():
         level = rules.name_level(CHEAT_CLIENT, STRONG, "package_dir")
         if level:
             d = rule_display(t)
-            sigs.append(Signal("package", level, f"Cheat client code: {d}", f"entry path contains '{t}' ({_short(original.get(s, s))})", d))
+            sigs.append(Signal("package", level, f"Cheat client code: {d}", f"entry path contains '{t}' ({_short(original.get(s, s))})", d, verdict=CHEAT_CLIENT))
     for t, s in in_file.items():
         level = rules.name_level(CHEAT_CLIENT, STRONG, "class_name")
         if level and t not in in_dir:
             d = rule_display(t)
-            sigs.append(Signal("name", level, f"Cheat client name inside jar: {d}", f"entry '{_short(original.get(s, s))}' contains '{t}'", d, name_based=True))
+            sigs.append(
+                Signal("name", level, f"Cheat client name inside jar: {d}", f"entry '{_short(original.get(s, s))}' contains '{t}'", d,
+                       name_based=True, verdict=CHEAT_CLIENT)
+            )
 
     # 3. cheat-module class names
     modules: dict[str, str] = {}
@@ -540,9 +618,8 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
         else:
             sigs.append(Signal("heuristic", INFO, "Cheat-module class names", f"class names like cheat modules: {names}", "modules", finding=False))
 
-    # 4. the jar's own metadata
-    sigs += name_signals(meta.get("mod_id"), "mod_id")
-    sigs += name_signals(meta.get("name"), "name")
+    # 4. main class and authors (the metadata name and mod id are judged
+    #    together with the file name in jar_name_signals, per scan)
     sigs += name_signals(meta.get("main_class"), "main_class")
     if meta.get("authors"):
         sigs += name_signals(", ".join(meta["authors"]), "authors")
@@ -562,6 +639,7 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
                 "Embedded jar outside META-INF/jars",
                 "embedded jar(s) outside the jar-in-jar folders: " + ", ".join(_short(n, 60) for n in nonstandard[:3]),
                 "nested",
+                finding=False,
             )
         )
 
@@ -569,11 +647,11 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
     if not (meta.get("mod_id") or meta.get("name") or meta.get("sources")) and jar.class_count > 0:
         sigs.append(Signal("structure", H["no_metadata"], "No mod metadata", "contains classes but no mod metadata", "no_meta", finding=False))
 
-    # 7. Xaero's Minimap version rule (metadata version)
+    # 7. Xaero's Minimap version (info fact)
     if _is_xaero_minimap(meta):
         v = xaero_version(meta.get("version"))
         if v is not None:
-            s = _xaero_signal(meta, v, "metadata")
+            s = _xaero_signal(meta, v)
             if s:
                 sigs.append(s)
 
@@ -629,84 +707,124 @@ def spoof_signal(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> Signal | Non
     )
 
 
-_VERSIONISH = re.compile(
-    r"^(?:v?\d\w*|mc\d\w*|r\d+|b\d+|build\d*|snapshot|alpha|beta|pre\d*|rc\d*|release|final|dev|universal|deobf|sources|slim|all)$"
+#: Tokens too generic to relate two names (docs/modcheck-fp-analysis.md §4.2).
+_RELATION_STOP = frozenset(
+    {
+        "mod", "mods", "api", "lib", "library", "core", "client", "config", "addon", "addons", "compat", "fix",
+        "fixes", "port", "extra", "extras", "better", "simple", "more", "utils", "util", "tweaks", "plus", "the",
+        "fabric", "forge", "neoforge", "quilt", "minecraft", "edition", "integration", "support", "tools", "server",
+    }
 )
-_LOADERS = {"fabric", "forge", "neoforge", "quilt", "liteloader", "rift", "ornithe", "babric", "legacyfabric", "mc", "minecraft"}
-_GENERIC = {
-    "mod", "mods", "the", "client", "server", "api", "lib", "library", "core", "addon", "plus", "extra", "better",
-    "more", "config", "utils", "util", "tweaks", "fabric", "forge", "quilt", "neoforge", "minecraft", "edition",
-}
 
 
-def _stem_words(stem: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9]+", stem.lower()) if len(t) > 1 and not _VERSIONISH.match(t)]
+def _lcs(a: str, b: str) -> int:
+    """Length of the longest common substring."""
+    best = 0
+    prev = [0] * (len(b) + 1)
+    for ca in a:
+        cur = [0]
+        for j, cb in enumerate(b, 1):
+            v = prev[j - 1] + 1 if ca == cb else 0
+            cur.append(v)
+            if v > best:
+                best = v
+        prev = cur
+    return best
 
 
-def _stem_variants(words: list[str]) -> set[str]:
-    return {"".join(words), "".join(w for w in words if w not in _LOADERS)} - {""}
+def _initials(tokens: list[str]) -> str:
+    return "".join(t[0] for t in tokens if t and not t.isdigit())
 
 
-def _popular_for_stem(variants: set[str]) -> rules.PopularMod | None:
-    for p in rules.POPULAR_MODS:
-        keys = set(p.names) | {_compact(i) for i in p.mod_ids}
-        if variants & keys:
-            return p
+def names_related(file_name: str, meta_name: str | None, mod_id: str | None) -> bool:
+    """Whether a jar's file name plausibly belongs to the mod in its metadata
+    (token-aware relation test, docs/modcheck-fp-analysis.md §4.2). Missing
+    metadata counts as related."""
+    fp = parse_name(file_name, True)
+    metas = [parse_name(x) for x in (meta_name, mod_id) if x and not is_placeholder(x)]
+    if not metas or not fp.compact:
+        return True
+    f_ids = {i for i in fp.identities if i}
+    f_tokens = identity_tokens(fp.tokens, keep_loaders=True)
+    f_distinct = {t for t in f_tokens if len(t) >= 4 and t not in _RELATION_STOP}
+    for m in metas:
+        # 1. raw compact containment, digits kept (e4mc, ae2, c2me)
+        if len(m.compact) >= 3 and m.compact in fp.compact:
+            return True
+        # 2. identity containment (with and without loader words)
+        for a in f_ids:
+            for b in m.identities:
+                if min(len(a), len(b)) >= 3 and (a in b or b in a):
+                    return True
+        # 3. a shared distinctive token (equal, a >= 4-char prefix, or contained for >= 5 chars)
+        m_tokens = identity_tokens(m.tokens, keep_loaders=True)
+        for x in f_distinct:
+            for y in (t for t in m_tokens if len(t) >= 4 and t not in _RELATION_STOP):
+                if x == y or x.startswith(y) or y.startswith(x):
+                    return True
+                if min(len(x), len(y)) >= 5 and (x in y or y in x):
+                    return True
+        # 4. acronym (jei = Just Enough Items, ipn, yacl)
+        f_first = f_tokens[0] if f_tokens else ""
+        m_init = _initials(m_tokens)
+        f_init = _initials(f_tokens)
+        if len(m_init) >= 2 and (m_init in f_ids or f_first == m_init):
+            return True
+        m_ident = "".join(identity_tokens(m.tokens))
+        if len(f_init) >= 2 and (m_ident == f_init or m.compact == f_init):
+            return True
+        # 5. fuzzy: similar identities, or a long common substring
+        for a in f_ids:
+            for b in m.identities:
+                if not a or not b:
+                    continue
+                if 1 - _levenshtein(a, b) / max(len(a), len(b)) >= 0.6:
+                    return True
+                lcs = _lcs(a, b)
+                if lcs >= 5 and lcs >= 0.5 * min(len(a), len(b)):
+                    return True
+    return False
+
+
+def impersonated_mod(file_name: str) -> str | None:
+    """The popular mod a file name is named exactly after (by identity)."""
+    pops = rules.popular_identities()
+    for ident in sorted(parse_name(file_name, True).identities):
+        if ident in pops:
+            return pops[ident]
     return None
 
 
-def names_consistent(stem: str, meta_name: str | None, mod_id: str | None) -> bool:
-    """Whether a file name plausibly belongs to the mod named in its metadata.
-    Lenient: versions, loaders and launcher decorations are ignored."""
-    words = _stem_words(stem)
-    variants = {v for v in _stem_variants(words) if len(v) >= 3}
-    metas = {m for m in (_compact(meta_name), _compact(mod_id)) if len(m) >= 3}
-    if not variants or not metas:
-        return True
-    for s in variants:
-        for m in metas:
-            if s == m or s in m or m in s:
-                return True
-            if _levenshtein(s, m) / max(len(s), len(m)) <= 0.5:
-                return True
-    stem_tokens = {w for w in words if len(w) >= 4 and w not in _GENERIC}
-    meta_tokens = {t for t in coarse_tokens(f"{meta_name or ''} {mod_id or ''}") if len(t) >= 4 and t not in _GENERIC}
-    return bool(stem_tokens & meta_tokens)
-
-
 def path_signals(jar: Jar) -> list[Signal]:
-    """Per-path heuristics (never cached)."""
-    stem = file_stem(jar.name)
-    sigs = name_signals(stem, "file")
+    """Per-path heuristics (never cached): impersonation, name mismatch,
+    ``.jar.jar``. Red names in the file name are part of :func:`jar_name_signals`."""
+    sigs: list[Signal] = []
     if jar.client_jar:
-        return _dedupe(sigs)
+        return sigs
     if jar.name.lower().endswith(".jar.jar"):
-        sigs.append(Signal("rename", H["double_extension"], "Double .jar extension", f"file name '{jar.name}' ends in .jar.jar", "double_ext"))
+        sigs.append(
+            Signal("rename", H["double_extension"], "Double .jar extension", f"file name '{jar.name}' ends in .jar.jar", "double_ext",
+                   finding=False)
+        )
     mname, mid = jar.meta.get("name"), jar.meta.get("mod_id")
-    variants = _stem_variants(_stem_words(stem))
-    p = _popular_for_stem(variants)
-    if p is not None and claimed_popular(jar.meta) is not p:
-        if mname or mid:
-            sigs.append(
-                Signal(
-                    "rename",
-                    H["rename_disguise"],
-                    f"Jar named like {p.display} contains another mod",
-                    f"file '{jar.name}' is named like {p.display}, but its metadata says '{mname or mid}'",
-                    "disguise",
-                )
+    if not (mname or mid):
+        return sigs
+    if names_related(jar.name, mname, mid):
+        return sigs
+    target = impersonated_mod(jar.name)
+    own = {impersonated_mod(x) for x in (mname, mid) if x} - {None}
+    if target is not None and target not in own:
+        sigs.append(
+            Signal(
+                "rename",
+                H["impersonation"],
+                f"Jar named like {target} contains another mod",
+                f"file '{clean_file_name(jar.name)}' is named like the popular mod {target}, but its metadata says "
+                f"'{mname or mid}' (id {mid or '?'})",
+                "impersonation",
             )
-        elif jar.zip_ok and jar.class_count > 0:
-            sigs.append(
-                Signal(
-                    "rename",
-                    H["rename_disguise"],
-                    f"Jar named like {p.display} has no mod metadata",
-                    f"file '{jar.name}' is named like {p.display}, but contains no mod metadata",
-                    "disguise",
-                )
-            )
-    elif (mname or mid) and not names_consistent(stem, mname, mid):
+        )
+    else:
         sigs.append(
             Signal(
                 "rename",
@@ -716,12 +834,22 @@ def path_signals(jar: Jar) -> list[Signal]:
                 "rename",
             )
         )
-    return _dedupe(sigs)
+    return sigs
 
 
 # ---------------------------------------------------------------------------
 # Checker
 # ---------------------------------------------------------------------------
+
+
+def top_verdict(signals: Iterable[Signal]) -> str:
+    """Strongest name/package verdict among signals: ``cheat_client`` >
+    ``banned_utility`` > ``review`` > ``""``."""
+    best = ""
+    for s in signals:
+        if s.verdict and VERDICT_RANK.get(s.verdict, -1) > VERDICT_RANK.get(best, -1):
+            best = s.verdict
+    return best
 
 
 class ModChecker:
@@ -890,35 +1018,47 @@ class ModChecker:
             return _sort_signals(_dedupe([head, *g.content]))
         if g.hashdb == NORMAL:
             g.verified_by = "hash DB"
-            return _sort_signals([_as_info(s) for s in g.content if s.family == "policy"])
+            return _sort_signals([_as_info(s, VERIFIED_HASHDB) for s in g.content if s.family == "policy"])
         sigs = list(g.content)
         if g.modrinth_status == FOUND:
             g.verified_by = "Modrinth"
-            sigs = [
-                _downgraded(s, " (but Modrinth publishes this exact file)") if s.name_based else s
-                for s in sigs
-            ]
             if g.modrinth is not None:
                 sigs += name_signals(g.modrinth.project_slug, "modrinth")
                 sigs += name_signals(g.modrinth.project_title, "modrinth")
+            sigs = [self._verified_by_modrinth(s) for s in sigs]
         elif g.modrinth_status == NOT_FOUND and not all(j.client_jar for j in g.jars):
             s = spoof_signal(r)
             if s is not None:
                 sigs.append(s)
         return _sort_signals(_dedupe(sigs))
 
+    @staticmethod
+    def _verified_by_modrinth(s: Signal) -> Signal:
+        if s.name_based:
+            return _downgraded(s, " (but Modrinth publishes this exact file)")
+        if s.family == "policy":
+            return _as_info(s, VERIFIED_MODRINTH)
+        return s
+
+    def _name_signals(self, g: _Group, j: Jar) -> list[Signal]:
+        """Red names in file name + metadata, adjusted to how the file was verified."""
+        if g.override is not None and g.override.verdict == "clean":
+            return []
+        if g.override is not None or g.hashdb == HACK:
+            return jar_name_signals(j, g.package_hit)
+        if g.hashdb == NORMAL:
+            # finished as clean: only policy facts from the jar's own metadata, as info
+            meta = jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))
+            return [_as_info(s, VERIFIED_HASHDB) for s in meta if s.verdict == BANNED_UTILITY]
+        if g.verified_by == "Modrinth":
+            return [self._verified_by_modrinth(s) for s in jar_name_signals(j, g.package_hit, fields=("name", "mod_id"))]
+        return jar_name_signals(j, g.package_hit)
+
     def _jar_result(self, g: _Group, j: Jar) -> _JarResult:
-        sigs = list(g.signals)
+        sigs = list(g.signals) + self._name_signals(g, j)
         resolved = g.override is not None or g.hashdb is not None or g.verified_by is not None
         if not resolved:
             sigs += path_signals(j)
-        if g.override is None or g.override.verdict != "clean":
-            # Xaero's version from the file name when the metadata has none.
-            if _is_xaero_minimap(j.meta) and xaero_version(j.meta.get("version")) is None:
-                v = xaero_version(file_stem(j.name))
-                s = _xaero_signal(j.meta, v, "file name") if v else None
-                if s:
-                    sigs.append(s)
         sigs = _sort_signals(_dedupe(sigs))
         level = rules.max_level(s.level for s in sigs if s.family != "policy")
         if g.override is not None and g.override.verdict == "clean":
@@ -1047,22 +1187,21 @@ class ModChecker:
             if not parent or parent.lower() in FOLDER_IGNORE or parent.lower() == file_stem(res.jar.name).lower():
                 continue
             for hit in match_names(parent):
-                if hit.category == CHEAT_CLIENT and hit.strength == STRONG:
+                if hit.verdict == CHEAT_CLIENT and hit.strength == STRONG:
                     folders.setdefault(parent.lower(), (hit.display, []))[1].append(res.jar.path)
         for _, (display, paths) in folders.items():
             level = rules.name_level(CHEAT_CLIENT, STRONG, "file") or WARNING
             add(level, f"Folder named like cheat client: {display}", "\n".join(f"- {p}" for p in paths[:5]), "name")
 
-        # unknown / unverified
+        # "Not on Modrinth" is the normal state for CurseForge-only, repacked or
+        # private builds: context in the tables, never a finding. Jars that
+        # could not be checked at all are a scan-coverage fact.
         unknown = [r for r in results if r.status == "unknown"]
         unverified = [r for r in results if r.status == "unverified"]
-        if unknown:
-            names = ", ".join(r.jar.name for r in unknown[:10]) + (f", … (+{len(unknown) - 10})" if len(unknown) > 10 else "")
-            add(INFO, f"Jars unknown to the hash DB and Modrinth ({len(unknown)})", f"Not necessarily cheats (CurseForge-only, private or dev builds). {names}", "unknown")
         if unverified:
             why = lookup_error or ("Modrinth lookups are disabled" if not self.settings.modrinth_enabled else "no Modrinth lookup possible")
             names = ", ".join(r.jar.name for r in unverified[:10]) + (f", … (+{len(unverified) - 10})" if len(unverified) > 10 else "")
-            add(INFO, f"Jars that could not be verified ({len(unverified)})", f"{why}. {names}", "unknown")
+            add(INFO, f"Jars not checked against Modrinth ({len(unverified)})", f"{why}. {names}", "scan")
 
         archive_sigs = self._archive_signals(raw)
         self._archive_findings(archive_sigs, add)
@@ -1273,6 +1412,8 @@ class ModChecker:
             [
                 r.jar.name,
                 r.status,
+                VERDICT_LABELS.get(top_verdict(r.signals), ""),
+                rules.max_level(s.level for s in r.signals) or "",
                 self._verified_label(r.group),
                 r.jar.meta.get("mod_id") or "",
                 r.jar.meta.get("version") or "",
@@ -1282,7 +1423,13 @@ class ModChecker:
             ]
             for r in sorted(results, key=lambda r: (STATUS_ORDER.get(r.status, 9), r.jar.name.lower()))
         ]
-        rep.table("All jars", ["File", "Status", "Verified by", "Mod ID", "Version", "Loader", "Size", "Path"], all_rows, cap=1000)
+        rep.table(
+            "All jars",
+            ["File", "Status", "Category", "Level", "Verified by", "Mod ID", "Version", "Loader", "Size", "Path"],
+            all_rows,
+            cap=1000,
+            note="Category: strongest name/package evidence (cheat client, banned utility, review). Level: strongest signal.",
+        )
 
         rep.table("Scanned directories", ["Directory"], [[str(d)] for d in raw.get("scanned_dirs") or []])
         rep.table("Agent errors", ["Error"], [[str(e)] for e in raw.get("errors") or [] if e])

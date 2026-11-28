@@ -22,7 +22,7 @@ distinct scans, backed by ``modcheck_sightings``).
 
 Moderator overrides (``modcheck_overrides``) mark a hash as ``clean`` or
 ``cheat`` manually; they take precedence over every other check. Schema and
-lookup only — there is no UI yet.
+lookup only; there is no UI yet.
 """
 
 from __future__ import annotations

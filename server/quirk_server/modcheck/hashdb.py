@@ -3,7 +3,7 @@
 Source: https://github.com/IvanAcoola/Fluddy.Hashes (MIT, see
 ``data/FLUDDY_LICENSE.txt``). About 199k ``normal`` and 225 ``hack`` hashes.
 
-``normal`` means "verified as not a hack client" — it includes utilities that
+``normal`` means "verified as not a hack client"; it includes utilities that
 many servers ban (Freecam, Inventory Profiles Next, Xaero's Minimap, ...), so
 policy rules still apply to such jars (see :mod:`.checker`).
 

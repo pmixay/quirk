@@ -8,6 +8,10 @@ from quirk_server.modcheck import match_names
 from quirk_server.modcheck.names import (
     BANNED_UTILITY,
     CHEAT_CLIENT,
+    REVIEW,
+    clean_file_name,
+    is_placeholder,
+    match_jar,
     MODES,
     NAME_RULES,
     STRONG,
@@ -97,19 +101,73 @@ def test_no_hits_on_fp_prone_and_legit_names(text):
 
 
 @pytest.mark.parametrize(
-    ("text", "display", "strength"),
+    ("text", "display"),
     [
-        ("Delta", "Delta", WEAK),
-        ("Nova Client", "Nova", WEAK),
-        ("Celestial", "Celestial", WEAK),
-        ("wurst", "Wurst", WEAK),
-        ("Meteor", "Meteor", WEAK),
+        ("Delta", "Delta"),
+        ("Nova Client", "Nova"),  # review-only word, even with "client"
+        ("Celestial", "Celestial"),
+        ("wurst", "Wurst"),
+        ("Meteor", "Meteor Client"),
+        ("Future MC", "Future"),
     ],
 )
-def test_ordinary_words_are_weak(text, display, strength):
+def test_ordinary_words_only_give_review_hints(text, display):
     hits = match_names(text)
     assert [h.display for h in hits] == [display]
-    assert hits[0].strength == strength
+    assert hits[0].verdict == REVIEW
+
+
+@pytest.mark.parametrize(
+    ("file_name", "meta_name", "mod_id", "display"),
+    [
+        ("Future-Client-1.12.2.jar", "Future Client", "future", "Future"),
+        ("Celestial_Recode.jar", None, None, "Celestial"),
+        ("SigmaClient-5.0.jar", "Sigma Client", "sigma", "Sigma"),
+        ("meteor-client-0.5.7.jar", None, None, "Meteor Client"),
+    ],
+)
+def test_strict_names_need_corroboration(file_name, meta_name, mod_id, display):
+    hits = match_jar(file_name, meta_name, mod_id)
+    assert hits and all(h.hit.display == display and h.hit.verdict == CHEAT_CLIENT for h in hits)
+
+
+def test_strict_name_corroborated_by_package_signature():
+    (h,) = {x.hit for x in match_jar("wurst-7.41.jar", "Wurst", "wurst")}
+    assert h.verdict == REVIEW
+    (h,) = {x.hit for x in match_jar("wurst-7.41.jar", "Wurst", "wurst", package_hit=True)}
+    assert h.verdict == CHEAT_CLIENT
+
+
+@pytest.mark.parametrize(
+    ("file_name", "meta_name", "mod_id"),
+    [
+        ("antixray-fabric-1.4.17+26.3.jar", "AntiXray", "antixray"),
+        ("antifreecam-evolved-1.2.3+mc1.21.1.jar", "AntiFreecam evolved", "antifreecam-evolved"),
+        ("xray_snitch-1.3.jar", "Xray Snitch", "xray_snitch"),
+        ("anti-auto-totem-1.0.1.jar", "Anti Auto Totem", "anti-auto-totem"),
+        ("boatstepup-1.0.1.jar", "Boat Step Up", "boatstepup"),
+        ("x-ray-world-1.0.10.jar", "X-Ray World Generation", "mr_x_rayworld"),
+        ("NiceWurst-7.46.jar", "NiceWurst", "nicewurst"),
+    ],
+)
+def test_anticheat_context_and_allowlist_downgrade_to_review(file_name, meta_name, mod_id):
+    hits = match_jar(file_name, meta_name, mod_id)
+    assert all(h.hit.verdict == REVIEW for h in hits)
+
+
+def test_placeholder_metadata_is_ignored():
+    assert is_placeholder("${name}") and is_placeholder("Example Mod") and is_placeholder("examplemod")
+    assert not is_placeholder("Sodium")
+    # template metadata, but the file name still identifies the banned mod
+    hits = match_jar("jjelytraswap-neoforge-2.4.0+26.3.jar", "${name}", "${id}")
+    assert [(h.field, h.hit.display, h.hit.verdict) for h in hits] == [("file", "Elytra Swap", BANNED_UTILITY)]
+
+
+def test_file_name_normalisation():
+    assert clean_file_name("sodium%2Bmc1.20.1-0.5.8 (1).jar.jar") == "sodium+mc1.20.1-0.5.8"
+    assert clean_file_name("Freecam - Copy.jar") == "Freecam"
+    assert match_jar("ForgeHax-1.12.2.jar", None, None)[0].hit.display == "ForgeHax"
+    assert match_jar("cleancut-fabric-26.3-8.1.0+26.3.jar", None, None)[0].hit.display == "Clean Cut"
 
 
 def test_banned_utilities():
@@ -121,11 +179,13 @@ def test_banned_utilities():
     assert displays("baritone-standalone-fabric-1.10.2") == ["Baritone"]
 
 
-def test_most_specific_entry_wins():
+def test_aliases_report_one_target():
     assert displays("Meteor Client") == ["Meteor Client"]
-    assert displays("SeedCrackerX") == ["SeedCrackerX"]
+    assert displays("SeedCrackerX") == ["SeedcrackerX"]
+    assert displays("seed-cracker") == ["SeedcrackerX"]
     assert displays("baritone") == ["Baritone"]
-    assert displays("Vape Lite") == ["Vape Lite"]
+    assert displays("bariton") == ["Baritone"]
+    assert displays("nurik client") == ["Nursultan"]
 
 
 def test_empty_input():

@@ -12,7 +12,7 @@ from quirk_server.analysis.context import AnalysisContext
 from quirk_server.config import Settings
 from quirk_server.db import Database
 from quirk_server.modcheck import ModChecker, rules
-from quirk_server.modcheck.checker import names_consistent
+from quirk_server.modcheck.checker import names_related
 
 FLUDDY_HACK = "441c35c1af0a974132b40c5e331ae122"
 FLUDDY_NORMAL = "09a20b604fca05c896160672139bfd2b"
@@ -171,9 +171,14 @@ def table(rep, title: str) -> list[list]:
     return t.rows if t else []
 
 
+def all_jars(rep, file_name: str) -> dict:
+    t = next(t for t in rep.tables if t.title == "All jars")
+    row = next(r for r in t.rows if r[0] == file_name)
+    return dict(zip(t.columns, row, strict=True))
+
+
 def status_of(rep, file_name: str) -> str:
-    row = next(r for r in table(rep, "All jars") if r[0] == file_name)
-    return row[1]
+    return all_jars(rep, file_name)["Status"]
 
 
 # ---------------------------------------------------------------------------
@@ -229,8 +234,7 @@ def test_modrinth_batch_lookup_and_clean(env):
     assert call["ua"] == "quirk-server/0.1"
     assert stats(rep)["Clean (Modrinth)"] == 1
     assert stats(rep)["Unknown"] == 1
-    row = next(r for r in table(rep, "All jars") if r[0] == a["name"])
-    assert row[2] == "Modrinth: Sodium mc1.20.1-0.5.8"
+    assert all_jars(rep, a["name"])["Verified by"] == "Modrinth: Sodium mc1.20.1-0.5.8"
 
 
 def test_cache_hit_on_second_analysis(env):
@@ -283,7 +287,7 @@ def test_offline_mode_never_accuses(env):
     assert env.fake.calls == []
     assert status_of(rep, "mystery.jar") == "unverified"
     assert all(f.severity == "info" for f in rep.findings)
-    assert findings(rep, "mods.unknown")[0].title.startswith("Jars that could not be verified")
+    assert findings(rep, "mods.scan")[0].title.startswith("Jars not checked against Modrinth")
     assert stats(rep)["Unknown"] == 0 and stats(rep)["Unverified"] == 1
     # nothing negative was cached: the next online scan looks it up
     env.run(raw_of(j))
@@ -369,11 +373,12 @@ def test_jar_in_jar_is_not_flagged(env):
     assert all(f.severity == "info" for f in rep.findings)
     assert not findings(rep, "mods.structure")
 
-    # an embedded jar outside the JiJ folders is only context
+    # an embedded jar outside the JiJ folders is only a table note
     m = jar("other-1.0.jar", "oth", meta={"name": "Other", "mod_id": "other"}, nested=[("payload.jar", 90_000)])
     rep = env.run(raw_of(m))
-    (f,) = findings(rep, "mods.structure")
-    assert f.severity == "info" and "payload.jar" in f.detail
+    assert not findings(rep, "mods.structure")
+    (row,) = table(rep, "Unknown mods")
+    assert "payload.jar" in row[-1]
 
 
 def test_cheat_module_classes(env):
@@ -393,8 +398,11 @@ def test_metadata_names(env):
     rep = env.run(raw_of(strong, weak))
     (d,) = findings(rep, severity="detect")
     assert d.category == "mods.name" and d.title == "Cheat client mod: Nursultan"
-    (w,) = findings(rep, "mods.name", "warning")
-    assert w.title == "Possible cheat client: Delta"
+    # "delta" is an ordinary word: review hint only (info), never a flag
+    assert not findings(rep, "mods.name", "warning")
+    (i,) = findings(rep, "mods.name", "info")
+    assert "delta.jar" in i.detail and "review" in i.detail
+    assert all_jars(rep, "delta.jar")["Category"] == "review"
 
 
 def test_modrinth_found_downgrades_name_hits(env):
@@ -433,17 +441,27 @@ def test_xaero_rule(env):
     new = jar("xaero-new.jar", "x1", meta={"name": "Xaero's Minimap", "mod_id": "xaerominimap", "version": "25.3.0"},
               md5_hex=FLUDDY_NORMAL)
     old = jar("xaero-old.jar", "x2", meta={"name": "Xaero's Minimap", "mod_id": "xaerominimap", "version": "25.2.10"})
+    # the mod's own version is the last X.Y.Z of a combined version string
+    combined = jar("xaerominimap-fabric-26.3-26.6.2.jar", "x4",
+                   meta={"name": "Xaero's Minimap", "mod_id": "xaerominimap", "version": "1.21.11-26.1.0"})
+    # no usable metadata version: not guessed from the file name (MC versions look alike)
     by_file = jar("Xaeros_Minimap_26.1.0_Fabric_1.21.4.jar", "x3",
                   meta={"name": "Xaero's Minimap", "mod_id": "xaerominimap", "version": "${version}"})
+    # other Xaero mods are never matched
+    plus = jar("XaeroPlus-2.37.2.jar", "x5", meta={"name": "XaeroPlus", "mod_id": "xaeroplus", "version": "2.37.2-MM26.6.2"})
     env.fake.add(old["sha512"], "1bokaNcj", "xaeros-minimap", "Xaero's Minimap")
     env.fake.add(by_file["sha512"], "1bokaNcj", "xaeros-minimap", "Xaero's Minimap")
-    rep = env.run(raw_of(new, old, by_file))
+    env.fake.add(combined["sha512"], "1bokaNcj", "xaeros-minimap", "Xaero's Minimap")
+    env.fake.add(plus["sha512"], "EsYqsGV4", "xaeroplus", "XaeroPlus")
+    rep = env.run(raw_of(new, old, by_file, combined, plus))
     pol = findings(rep, "mods.policy")
     # Info (combined into one finding per family): every current Xaero release
     # is >= 25.3, a warning would flag everyone.
     assert len(pol) == 1 and pol[0].severity == "info"
     joined = " ".join(f.detail for f in pol)
-    assert "xaero-new.jar" in joined and "26.1.0" in joined and "xaero-old.jar" not in joined
+    assert "xaero-new.jar" in joined and "26.1.0" in joined and "xaerominimap-fabric-26.3-26.6.2.jar" in joined
+    assert "xaero-old.jar" not in joined and "Xaeros_Minimap_26.1.0" not in joined and "XaeroPlus" not in joined
+    assert not findings(rep, severity="warning") and not findings(rep, severity="detect")
 
 
 def test_spoofed_popular_mod(env):
@@ -481,12 +499,27 @@ def test_spoofed_popular_mod(env):
         ("YetAnotherConfigLib-3.2.1+1.20.jar", "YetAnotherConfigLib", "yet_another_config_lib_v3"),
         ("entityculling-fabric-1.6.2-mc1.20.1.jar", "EntityCulling", "entityculling"),
         ("ok_zoomer-5.0.0-beta.9+1.17.1.jar", "Ok Zoomer", "ok_zoomer"),
+        ("jei-1.21.1-neoforge-19.76.1.483.jar", "Just Enough Items (JEI)", "jei"),
+        ("InventoryProfilesNext-fabric-26.3-2.3.8.jar", "Inventory Profiles Next", "inventoryprofilesnext"),
+        ("e4mc-5.2.1-fabric.jar", "e4mc", "e4mc"),
+        ("sodium%2Bmc1.20.1-0.5.8 (1).jar", "Sodium", "sodium"),
+        ("ae2-forge-15.0.0.jar", "Applied Energistics 2", "ae2"),
     ],
 )
 def test_realistic_file_names_match_metadata(file, meta_name, mod_id):
-    from quirk_server.modcheck.checker import file_stem
+    assert names_related(file, meta_name, mod_id)
 
-    assert names_consistent(file_stem(file), meta_name, mod_id)
+
+@pytest.mark.parametrize(
+    ("file", "meta_name", "mod_id"),
+    [
+        ("cool-stuff.jar", "Krypton", "kryptonite"),
+        ("sodium-fabric-0.5.8+mc1.20.1.jar", "Meteor Client", "meteor-client"),
+        ("lithium-fabric-mc1.20.1-0.11.2.jar", "Totally Different", "different"),
+    ],
+)
+def test_unrelated_file_names(file, meta_name, mod_id):
+    assert not names_related(file, meta_name, mod_id)
 
 
 def test_rename_heuristics(env):
@@ -494,17 +527,22 @@ def test_rename_heuristics(env):
              samples=["net/caffeinemc/mods/sodium/client/SodiumClientMod.class"])
     renamed = jar("cool-stuff.jar", "ren", meta={"name": "Krypton", "mod_id": "kryptonite"})
     disguise = jar("sodium-fabric-0.5.8.jar", "dis", meta={"name": "Wexside", "mod_id": "wexside"})
+    impostor = jar("lithium-fabric-mc1.20.1-0.11.2.jar", "imp", meta={"name": "Totally Different", "mod_id": "different"})
     double = jar("Iris.jar.jar", "dbl", meta={"name": "Iris", "mod_id": "iris"},
                  samples=["net/irisshaders/iris/Iris.class"])
-    rep = env.run(raw_of(ok, renamed, disguise, double))
+    rep = env.run(raw_of(ok, renamed, disguise, double, impostor))
     rename_findings = findings(rep, "mods.rename")
     assert all("sodium-fabric-0.5.8+mc1.20.1.jar" not in f.detail for f in rename_findings)
+    # unrelated name: a low "name mismatch"; .jar.jar alone is only a table note
     (info,) = [f for f in rename_findings if f.severity == "info"]
-    assert "cool-stuff.jar" in info.detail and "Iris.jar.jar" in info.detail
+    assert "cool-stuff.jar" in info.detail and "Iris.jar.jar" not in info.detail
+    # impersonation of a popular mod: warning
+    (imp,) = [f for f in rename_findings if f.severity == "warning"]
+    assert imp.title == "Jar named like Lithium contains another mod"
     # the disguised cheat: detected by its metadata, the rename is in the detail
     (det,) = findings(rep, severity="detect")
     assert det.title == "Cheat client mod: Wexside"
-    assert "named like Sodium" in det.detail
+    assert "named like the popular mod Sodium" in det.detail
 
 
 def test_file_and_folder_names(env):
@@ -630,3 +668,26 @@ def test_cheat_client_installed_as_game_version(env):
     (w,) = findings(rep, "mods.name")  # file name; no duplicate folder finding
     assert w.severity == "warning" and w.title == "Possible cheat client: Nursultan"
     assert status_of(rep, "Nursultan.jar") == "suspicious"
+
+
+def test_ordinary_word_folder_and_authors_are_not_flagged(env):
+    j = jar("lib.jar", "fold", folder=r"C:\Users\p\Desktop\Celestial", meta={"name": "Lib", "mod_id": "lib", "authors": ["Nova"]})
+    rep = env.run(raw_of(j))
+    assert not findings(rep, "mods.name")
+    assert all_jars(rep, "lib.jar")["Category"] == ""
+
+
+def test_modrinth_verified_banned_utility_is_info(env):
+    j = jar("freecam-fabric-1.5.1+mc26.3.jar", "fcm", meta={"name": "Freecam", "mod_id": "freecam"})
+    env.fake.add(j["sha512"], "XeEZ3fK2", "freecam", "Freecam")
+    rep = env.run(raw_of(j))
+    (f,) = findings(rep, "mods.policy")
+    assert f.severity == "info" and "published on Modrinth" in f.detail
+    assert all_jars(rep, j["name"])["Category"] == "banned utility"
+    assert status_of(rep, j["name"]) == "clean"
+
+    # the same jar unknown to both: a warning
+    k = jar("freecam-fabric-9.9.9.jar", "fcu", meta={"name": "Freecam", "mod_id": "freecam"})
+    rep = env.run(raw_of(k))
+    (f,) = findings(rep, "mods.policy")
+    assert f.severity == "warning"
