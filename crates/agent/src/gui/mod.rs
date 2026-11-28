@@ -151,7 +151,7 @@ pub fn task_finished(_id: u32, _label: &str) {
 }
 
 pub fn retrying(attempt: u32, _err: &str) {
-    update(|s| s.status = format!("Connection problem — retrying ({attempt}/8)…"));
+    update(|s| s.status = format!("Connection problem, retrying ({attempt}/8)…"));
 }
 
 /// Message box without a window (usage, version, fatal start-up errors).
@@ -800,7 +800,7 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, v: &View
     round_rect(hdc, &rr(20, 88, 520, 306), sc(14, dpi), CARD, Some(BORDER));
     text(
         hdc,
-        "Your results go only to your moderator — nothing is shown on this PC.",
+        "Your results go only to your moderator. Nothing is shown on this PC.",
         &rr(20, 318, 520, 360),
         f.small,
         TEXT3,
@@ -839,8 +839,8 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, v: &View
 
             let (title, bar_pct, bar_color) = match phase {
                 Phase::Connecting => ("Connecting…".to_string(), 0, ACCENT),
-                Phase::Scanning if total > 0 => (format!("Step {} of {total} · {label}", step.min(total)), pct, ACCENT),
-                Phase::Scanning => (format!("Step {step} · {label}"), pct, ACCENT),
+                Phase::Scanning if total > 0 => (format!("Step {} of {total}: {label}", step.min(total)), pct, ACCENT),
+                Phase::Scanning => (format!("Step {step}: {label}"), pct, ACCENT),
                 Phase::Stopping => ("Stopping…".to_string(), pct, TEXT3),
                 Phase::Done => ("Check complete".to_string(), 100, GREEN),
                 _ => ("Check not completed".to_string(), pct.max(4), RED),

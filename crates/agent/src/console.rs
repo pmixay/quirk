@@ -25,8 +25,8 @@ pub fn println(msg: &str) {
 
 pub fn header(pin: &str, server: &str) {
     println("");
-    println("  quirk — Minecraft screenshare check");
-    println(&format!("  PIN {pin}  ·  server {}", crate::ui::host_of(server)));
+    println("  quirk: Minecraft screenshare check");
+    println(&format!("  PIN {pin}, server {}", crate::ui::host_of(server)));
     println("  Keep this window open until the check is finished.");
     println("");
 }
@@ -74,7 +74,7 @@ pub fn retrying(attempt: u32, _err: &str) {
 
 pub fn finished() {
     println("");
-    println("  Scan finished — results were sent to your moderator. You can close this window.");
+    println("  Scan finished. Results were sent to your moderator, you can close this window.");
 }
 
 pub fn error(msg: &str) {

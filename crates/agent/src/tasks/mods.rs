@@ -197,7 +197,7 @@ fn inspect_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, info: &mut
     let mut per_hint: Vec<Vec<String>> = vec![Vec::new(); hints.len()];
     for i in 0..zip.len() {
         let Ok(e) = zip.by_index_raw(i) else { continue };
-        let name = e.name().to_string();
+        let name = entry_name(&e);
         let size = e.size();
         drop(e);
         let lower = name.to_lowercase();
@@ -218,6 +218,12 @@ fn inspect_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, info: &mut
     }
     info.entry_samples = round_robin(per_hint, max_samples);
     info.meta = read_metadata(zip, &names);
+}
+
+/// Entry name; names zip can't decode (bad UTF-8 / code page) are kept
+/// lossily instead of being dropped, so obfuscated jars still get inspected.
+fn entry_name<R: Read>(e: &zip::read::ZipFile<'_, R>) -> String {
+    e.name().map(|n| n.into_owned()).unwrap_or_else(|_| String::from_utf8_lossy(e.name_raw()).into_owned())
 }
 
 /// Takes one match per hint in turn until `max` samples are collected.
@@ -442,8 +448,9 @@ fn list_zip_jars(path: &Path, min: u64) -> Result<Vec<NestedJar>, String> {
     let mut out = Vec::new();
     for i in 0..zip.len() {
         let Ok(e) = zip.by_index_raw(i) else { continue };
-        if e.name().to_lowercase().ends_with(".jar") && e.size() >= min {
-            out.push(NestedJar { name: e.name().to_string(), size: e.size() });
+        let name = entry_name(&e);
+        if name.to_lowercase().ends_with(".jar") && e.size() >= min {
+            out.push(NestedJar { name, size: e.size() });
             if out.len() >= MAX_NESTED {
                 break;
             }

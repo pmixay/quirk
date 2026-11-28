@@ -15,15 +15,15 @@ quirk-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-md-5 = "0.10"
-sha1 = "0.10"
+md-5 = "0.11"
+sha1 = "0.11"
 hex.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
-aho-corasick = "1"
-ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+aho-corasick = "1.1"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -55,4 +55,4 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [build-dependencies]
-embed-manifest = "1.4"
+embed-resource = "3"

@@ -19,7 +19,7 @@ pub fn identity() -> (String, String, String, bool) {
 mod imp {
     use super::*;
     use crate::win::{device, from_wide, privilege, process, registry::Key};
-    use windows_sys::Win32::Foundation::BOOL;
+    use windows_sys::core::BOOL;
     use windows_sys::Win32::System::Diagnostics::Debug::{CheckRemoteDebuggerPresent, IsDebuggerPresent};
     use windows_sys::Win32::System::SystemInformation::{
         GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
@@ -157,8 +157,20 @@ mod imp {
         std::fs::read_to_string("/etc/machine-id").map(|s| s.trim().to_string()).unwrap_or_default()
     }
 
+    /// Effective UID 0 (root) counts as elevated on dev/test builds.
+    fn is_root() -> bool {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .and_then(|l| l.split_whitespace().nth(2).map(|euid| euid == "0"))
+            })
+            .unwrap_or(false)
+    }
+
     pub fn identity() -> (String, String, String, bool) {
-        (hostname(), std::env::var("USER").unwrap_or_default(), machine_id(), false)
+        (hostname(), std::env::var("USER").unwrap_or_default(), machine_id(), is_root())
     }
 
     pub fn collect() -> SystemInfo {

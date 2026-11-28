@@ -1,6 +1,6 @@
 //! quirk agent: collects raw forensic data for a Minecraft screenshare check
 //! and sends it, encrypted, to the moderator's server. It holds no cheat
-//! signatures and shows no results — the server decides everything.
+//! signatures and shows no results: the server decides everything.
 //!
 //! Windows builds are a GUI application (progress window, PIN entry when the
 //! PIN is unknown) that only runs elevated. Other builds keep a console UI
@@ -43,7 +43,43 @@ pub enum ScanEnd {
 pub enum ScanError {
     /// The server refused the hello (bad / used / expired PIN, ...).
     Rejected(String),
+    /// The server could not be reached before the check started (retrying
+    /// is safe: the PIN was not used yet).
+    Unreachable(String),
+    /// The connection broke during the check (partial results are on the
+    /// server; a new attempt would be refused).
+    ConnectionLost(String),
+    /// The server's identity could not be verified: this copy does not
+    /// belong to this server.
+    Identity,
+    /// The server answered with an error or an invalid message.
+    Server(String),
+    /// Unexpected local error.
     Failed(String),
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScanError::Rejected(r) => write!(f, "the server refused this check: {r}"),
+            ScanError::Unreachable(e) => write!(f, "cannot reach the check server ({e})"),
+            ScanError::ConnectionLost(e) => write!(f, "the connection to the check server was lost ({e})"),
+            ScanError::Identity => write!(f, "this copy of quirk does not match the server; download it again"),
+            ScanError::Server(e) | ScanError::Failed(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl ScanError {
+    fn from_session(e: session::SessionError, started: bool) -> Self {
+        use session::SessionError as E;
+        match e {
+            E::Network(e) if started => ScanError::ConnectionLost(e),
+            E::Network(e) => ScanError::Unreachable(e),
+            E::Identity => ScanError::Identity,
+            E::Status(..) | E::Protocol(_) => ScanError::Server(e.to_string()),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -95,7 +131,7 @@ pub fn exe_name() -> String {
 fn console_main(args: config::Args) -> ExitCode {
     let code = match config::resolve(&args, &exe_name(), console::prompt_pin) {
         Err(e) => {
-            console::error(&e);
+            console::error(&e.to_string());
             ExitCode::FAILURE
         }
         Ok(cfg) => {
@@ -112,12 +148,8 @@ fn console_main(args: config::Args) -> ExitCode {
                     console::error(&format!("the check was stopped: {reason}"));
                     ExitCode::from(3)
                 }
-                Err(ScanError::Rejected(reason)) => {
-                    console::error(&format!("the server refused this check: {reason}"));
-                    ExitCode::FAILURE
-                }
-                Err(ScanError::Failed(e)) => {
-                    console::error(&e);
+                Err(e) => {
+                    console::error(&e.to_string());
                     ExitCode::FAILURE
                 }
             }
@@ -152,12 +184,13 @@ pub fn scan(cfg: &config::Config) -> Result<ScanEnd, ScanError> {
 
     ui::status("Connecting…");
     let transport = session::Transport::new(&cfg.server_url);
-    let (session, accepted) = match session::Session::handshake(transport, cfg.server_pk, &hello).map_err(ScanError::Failed)? {
+    let outcome = session::Session::handshake(transport, cfg.server_pk, &hello).map_err(|e| ScanError::from_session(e, false))?;
+    let (session, accepted) = match outcome {
         session::HelloOutcome::Accepted(s, a) => (s, a),
         session::HelloOutcome::Rejected(reason) => return Err(ScanError::Rejected(reason)),
     };
     ui::status("Connected. Checking your PC…");
-    match runner::run(session, accepted, &exe).map_err(ScanError::Failed)? {
+    match runner::run(session, accepted, &exe).map_err(|e| ScanError::from_session(e, true))? {
         runner::Outcome::Done => Ok(ScanEnd::Done),
         runner::Outcome::Aborted(reason) => Ok(ScanEnd::Stopped(reason)),
     }

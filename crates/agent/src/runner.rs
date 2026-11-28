@@ -10,7 +10,7 @@ use quirk_proto::msg::{BinaryChallenge, ClientMsg, ServerMsg, Task};
 use sha2::{Digest, Sha256};
 
 use crate::progress::{TaskCtx, USER_ABORT};
-use crate::session::{Accepted, Session};
+use crate::session::{Accepted, Session, SessionError};
 use crate::{tasks, ui};
 
 pub enum Outcome {
@@ -38,11 +38,11 @@ pub fn challenge_digest(exe: &Path, ch: &BinaryChallenge) -> std::io::Result<(St
     Ok((hex::encode(h.finalize()), size))
 }
 
-pub fn run(session: Session, accepted: Accepted, exe: &Path) -> Result<Outcome, String> {
+pub fn run(session: Session, accepted: Accepted, exe: &Path) -> Result<Outcome, SessionError> {
     let session = Arc::new(Mutex::new(session));
     let first = match &accepted.challenge {
         Some(ch) => {
-            let (digest_hex, file_size) = challenge_digest(exe, ch).map_err(|e| format!("cannot read own executable: {e}"))?;
+            let (digest_hex, file_size) = challenge_digest(exe, ch).map_err(|e| SessionError::Protocol(format!("cannot read own executable: {e}")))?;
             ClientMsg::Challenge { digest_hex, file_size }
         }
         None => ClientMsg::Next,

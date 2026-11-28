@@ -100,14 +100,44 @@ pub fn parse_args(it: impl IntoIterator<Item = String>) -> Result<Args, String> 
     Ok(a)
 }
 
+/// Why the configuration could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Not downloaded through a server and no `--server` given.
+    NoServer,
+    /// `--server` without a usable `--pubkey`.
+    NoServerKey,
+    /// The embedded slot is damaged.
+    Corrupt,
+    /// `--pin` differs from the PIN this copy was downloaded for.
+    WrongPin,
+    /// A PIN was given but is not 6 letters/digits.
+    InvalidPin,
+    /// No PIN anywhere and none was entered.
+    NoPin,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ConfigError::NoServer => "this copy of quirk is not linked to a check; download it from your moderator's website with your code",
+            ConfigError::NoServerKey => "server public key missing or invalid (--pubkey)",
+            ConfigError::Corrupt => "this copy of quirk is damaged; download it again",
+            ConfigError::WrongPin => "this agent was downloaded for a different PIN",
+            ConfigError::InvalidPin => "invalid PIN: it must be 6 letters/digits",
+            ConfigError::NoPin => "no PIN entered",
+        })
+    }
+}
+
 /// Resolves configuration. `prompt_pin` is called only when no PIN is known.
-pub fn resolve(args: &Args, exe_name: &str, prompt_pin: impl FnOnce() -> Option<String>) -> Result<Config, String> {
+pub fn resolve(args: &Args, exe_name: &str, prompt_pin: impl FnOnce() -> Option<String>) -> Result<Config, ConfigError> {
     if let Some(p) = embedded() {
-        let pk = b64::decode_32(&p.pk).ok_or("embedded server key is corrupt")?;
-        let pin = pin::normalize(&p.pin).ok_or("embedded PIN is corrupt")?;
+        let pk = b64::decode_32(&p.pk).ok_or(ConfigError::Corrupt)?;
+        let pin = pin::normalize(&p.pin).ok_or(ConfigError::Corrupt)?;
         if let Some(cli) = &args.pin {
             if pin::normalize(cli).as_deref() != Some(pin.as_str()) {
-                return Err("this agent was downloaded for a different PIN".into());
+                return Err(ConfigError::WrongPin);
             }
         }
         return Ok(Config { pin, token: Some(p.token), server_url: p.url, server_pk: pk, patched: true });
@@ -118,21 +148,21 @@ pub fn resolve(args: &Args, exe_name: &str, prompt_pin: impl FnOnce() -> Option<
         .clone()
         .or_else(|| option_env!("QUIRK_SERVER_URL").map(str::to_string))
         .filter(|s| !s.trim().is_empty())
-        .ok_or("this copy of quirk has no server configured; download it again from your moderator's link")?;
+        .ok_or(ConfigError::NoServer)?;
     let pk_b64 = args
         .pubkey
         .clone()
         .or_else(|| option_env!("QUIRK_SERVER_PUBKEY").map(str::to_string))
-        .ok_or("server public key missing (--pubkey)")?;
-    let server_pk = b64::decode_32(&pk_b64).ok_or("invalid server public key")?;
+        .ok_or(ConfigError::NoServerKey)?;
+    let server_pk = b64::decode_32(&pk_b64).ok_or(ConfigError::NoServerKey)?;
 
     let pin = match args.pin.as_deref() {
-        Some(p) => pin::normalize(p).ok_or("invalid PIN: it must be 6 letters/digits")?,
+        Some(p) => pin::normalize(p).ok_or(ConfigError::InvalidPin)?,
         None => match pin::from_file_name(exe_name) {
             Some(p) => p,
             None => {
-                let entered = prompt_pin().ok_or("no PIN entered")?;
-                pin::normalize(&entered).ok_or("invalid PIN: it must be 6 letters/digits")?
+                let entered = prompt_pin().ok_or(ConfigError::NoPin)?;
+                pin::normalize(&entered).ok_or(ConfigError::InvalidPin)?
             }
         },
     };

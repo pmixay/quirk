@@ -203,7 +203,8 @@ mod imp {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{BOOL, HANDLE, HMODULE, HWND, LPARAM};
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM};
     use windows_sys::Win32::Storage::FileSystem::GetFileVersionInfoSizeW;
     use windows_sys::Win32::System::Memory::{VirtualQueryEx, MEMORY_BASIC_INFORMATION};
     use windows_sys::Win32::System::ProcessStatus::{
@@ -541,7 +542,7 @@ mod imp {
                 while !workers.iter().all(|w| w.is_finished()) {
                     let d = done.load(Ordering::Relaxed);
                     let frac = (d.min(planned) * 100).checked_div(planned).unwrap_or(0) as usize;
-                    ctx.set(((idx * 100 + frac) / n) as u32, format!("{} — {}%", label(&pm), frac));
+                    ctx.set(((idx * 100 + frac) / n) as u32, format!("{}, {}%", label(&pm), frac));
                     std::thread::sleep(Duration::from_millis(200));
                 }
                 for w in workers {
