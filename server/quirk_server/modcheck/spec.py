@@ -27,6 +27,32 @@ MAX_HASH_BYTES = 128 * 1024 * 1024
 MAX_ENTRY_SAMPLES = 64
 NESTED_JAR_MIN_SIZE = 10_000
 
+#: Jar-in-jar analysis and zip-bomb budgets (``NestedScanSpec`` in msg.rs; the
+#: agent's built-in defaults are the same). Tuned against 79 large real mods
+#: (docs/nested-jars.md): their maxima are depth 3, 122 nested jars, 101 MB
+#: decompressed per jar, a 53.8 MB nested jar, 13.3k entries in one archive,
+#: 26k entries per jar, 2 identical sibling jars, a 7.2:1 ratio on nested jars
+#: over 1 MB and 0.7 s of nested work per jar.
+NESTED_SPEC: dict[str, object] = {
+    "enabled": True,
+    "max_depth": 16,  # safety net only: recursion is caught by content hash
+    "max_total_bytes": 512 << 20,  # 5x the largest real tree
+    "max_entry_bytes": 192 << 20,  # 3.6x the largest real nested jar
+    "max_total_entries": 400_000,  # 15x
+    "max_archive_entries": 200_000,  # 15x
+    "max_archives": 2000,  # 16x
+    "jar_time_ms": 30_000,  # 45x
+    "scan_time_ms": 300_000,
+    "scan_max_nodes": 50_000,
+    "ratio_min_bytes": 64 << 20,  # a bomb needs both: 64 MiB out ...
+    "ratio_max": 100,  # ... at 100:1 or more (real nested jars: at most 7.2:1)
+    "declared_entry_min": 512 << 20,  # declared, at the same ratio
+    "declared_total_min": 2 << 30,  # declared total of one archive ...
+    "declared_total_ratio": 50,  # ... at 50x its size (real: at most 4x)
+    "fanout_min": 8,  # identical nested archives in one archive (real: at most 2)
+    "extensions": [".jar", ".zip", ".litemod"],
+}
+
 # (path, max_depth). Everything the old checker's SCAN_DIRS covered
 # (core/scanner.py, checkmods_standalone.ps1), widened where the old list had
 # blind zones (see comments).
@@ -158,4 +184,5 @@ def build_mod_scan_spec(extra_game_dirs: list[str] | None = None) -> dict:
         "max_entry_samples": MAX_ENTRY_SAMPLES,
         "nested_jar_min_size": NESTED_JAR_MIN_SIZE,
         "scan_archives": True,
+        "nested": dict(NESTED_SPEC),
     }

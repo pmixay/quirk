@@ -17,6 +17,7 @@ pub mod system;
 pub mod userassist;
 pub mod usn;
 pub mod vm;
+pub mod ziptree;
 
 use quirk_proto::msg::{TaskResult, TaskSpec};
 

@@ -35,7 +35,7 @@ from .names import (
 
 #: Bump for behaviour changes in the checker code that the tables below do
 #: not capture.
-ANALYZER_REVISION = 2
+ANALYZER_REVISION = 3
 
 INFO, WARNING, DETECT = "info", "warning", "detect"
 LEVELS = (INFO, WARNING, DETECT)
@@ -263,6 +263,41 @@ HEURISTIC_LEVELS: dict[str, str] = {
 
 def name_level(category: str, strength: str, field: str) -> str | None:
     return NAME_LEVELS.get((category, strength), {}).get(field)
+
+
+# ---------------------------------------------------------------------------
+# Zip structure evidence from the agent's jar-in-jar walk
+# (crates/agent/src/tasks/ziptree.rs, docs/nested-jars.md). Evaluated per scan
+# (the level depends on where the jar lies), never cached.
+# ---------------------------------------------------------------------------
+
+#: Deliberate zip-bomb structures: no build tool produces them, a jar only has
+#: them when someone crafted it to stall or crash archive scanners.
+BOMB_DELIBERATE: frozenset[str] = frozenset({"overlapping_entries", "recursive_archive", "duplicate_fanout"})
+#: Bomb-like or anti-analysis structures that a damaged or very unusual file
+#: could also show.
+BOMB_SUSPICIOUS: frozenset[str] = frozenset(
+    {"hidden_local_entries", "header_mismatch", "inflate_ratio", "declared_entry", "declared_total", "deep_nesting",
+     "too_many_entries"}
+)
+#: Table notes only (legit tools produce them, or another rule already covers it).
+BOMB_NOTES: frozenset[str] = frozenset(
+    {"header_size_mismatch", "crc_mismatch", "declared_impossible", "entry_count_mismatch", "duplicate_names"}
+)
+#: The agent stopped descending (a budget was reached): a coverage fact.
+NESTED_BUDGET_STOPS: frozenset[str] = frozenset(
+    {"budget_bytes", "budget_entries", "budget_archives", "budget_time", "budget_nodes", "entry_too_large"}
+)
+#: (level when the jar lies in a game folder, level elsewhere). Inside a game
+#: folder the game loads the jar, so a bomb there is anti-forensics against
+#: the screenshare; in Downloads it may be a curiosity or a test file.
+BOMB_LEVELS: dict[str, tuple[str, str]] = {"deliberate": (DETECT, WARNING), "suspicious": (WARNING, INFO)}
+#: Path segments (lower-case) that mark a game / launcher folder.
+GAME_DIR_MARKERS: frozenset[str] = frozenset(
+    {"mods", "coremods", "versions", ".minecraft", "minecraft", "instances", "modpacks", "profiles", "user-mods",
+     ".tlauncher", ".technic", ".feather", ".lunarclient", "modrinthapp", "com.modrinth.theseus", "prismlauncher",
+     "polymc", "multimc", "curseforge", "atlauncher", "gdlauncher", "gdlauncher_carbon", "hmcl", ".hmcl", ".legacyfabric"}
+)
 
 
 # ---------------------------------------------------------------------------

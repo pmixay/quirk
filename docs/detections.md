@@ -135,13 +135,19 @@ Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by h
 | Jars that could not be checked at all (Modrinth off or unreachable) | info (one finding per scan) |
 | Unknown to hash DB and Modrinth | table only (with how many scans saw the file) |
 | `.jar.jar`; nested jar outside the jar-in-jar folders | table note |
+| Same name and package rules on jars nested inside jars at any depth; nested jars of a verified jar are checked like a Modrinth-verified file | same levels as top-level jars |
+| Zip bomb in a jar in a game folder: overlapping entries, archive that contains itself (zip quine), 8 or more identical nested archives (42.zip style) | detect (warning outside game folders) |
+| Extreme compression ratio (64 MiB or more at 100:1 or more), bomb-sized declared sizes, unlisted local headers, contradicting local/central headers, nesting deeper than 16, more than 200,000 entries | warning in a game folder (info elsewhere) |
+| Jar-in-jar check stopped at a budget | info (one finding per scan) |
+| CRC/size mismatches, impossible declared sizes, duplicate entry names, embedded jar that is not a zip, nested archive not inspected | table note |
 
 Name rules run on every scan (they use the file name, so they are not cached). `${name}` and
 "Example Mod" placeholders count as no identity; file names are URL-decoded and `(1)` / `- Copy`
 suffixes are ignored. The corpus test (`server/tests/test_modcheck_corpus.py`) checks 2,849 legit mods
 (none above info), 272 cheats (all caught) and 8 ambiguous mods (at most info).
 
-Fabric/Forge jar-in-jar (`META-INF/jars`, `META-INF/jarjar`) is normal and never flagged; versioned file
+Fabric/Forge jar-in-jar (`META-INF/jars`, `META-INF/jarjar`) is normal and never flagged by itself; nested jars are analysed at
+any depth, see [nested-jars.md](nested-jars.md); versioned file
 names (`sodium-fabric-0.5.8+mc1.20.1.jar` vs "Sodium") are not "renamed". The false-positive review of
 the name list and heuristics is in [modcheck-fp-analysis.md](modcheck-fp-analysis.md).
 
