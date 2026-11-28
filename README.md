@@ -43,8 +43,10 @@ detection with its justification. The player never sees results.
 4. **Tasks** — the server sends tasks one by one (virtual machine check first, see
    [`docs/vm-detection.md`](docs/vm-detection.md), then system info, processes, Java memory scan with
    server-supplied signatures, mods, prefetch, USN journal, BAM, recycle bin, services, event logs,
-   registry traces, UserAssist, game/system files, DLLs, file types, traced-file checks). The agent
-   returns raw data; each result is stored immediately and analysed in the background.
+   registry traces, UserAssist, game/system files, DLLs, file types, traced-file checks), and last
+   uploads the mods nobody could identify by hash for analysis of their bytes on the server (see
+   [`docs/mod-upload.md`](docs/mod-upload.md)). The agent returns raw data; each result is stored
+   immediately and analysed in the background.
 5. **Verdict** — each finding is `info`, `warning` (shown as info with a "!") or `detect`.
    One detect makes the scan **Cheater**; warnings (and infos from several families) make it
    **Suspicious**; otherwise **Clean**. The panel lists findings by level (Detects / Warnings /
@@ -91,6 +93,10 @@ PC can neither read nor alter it.
 | `QUIRK_RECENT_WINDOW_MINUTES` | `30` | Recency window: deleting, cleaning or running something from this many minutes before the PIN was created counts as "around the check" (detect). |
 | `QUIRK_HEARTBEAT_SECS` / `QUIRK_LOST_AFTER_SECS` | `10` / `90` | Agent heartbeat and when a silent scan becomes *Connection lost*. |
 | `QUIRK_MODRINTH` | `1` | Look up unknown mods on Modrinth. |
+| `QUIRK_UPLOADS` | `1` | Upload mods no hash lookup identifies, for deep analysis ([mod-upload.md](docs/mod-upload.md)). |
+| `QUIRK_UPLOAD_MAX_FILE_MB` / `QUIRK_UPLOAD_MAX_TASK_MB` / `QUIRK_UPLOAD_MAX_SCAN_MB` | `32` / `32` / `256` | Upload caps per jar, per upload task and per scan. |
+| `QUIRK_UPLOAD_RETENTION_DAYS` | `30` | Uploaded jars are deleted this many days after their last use (analysis results stay). |
+| `QUIRK_MODSCAN_MAX_FILE_MB` | `50` | Panel mod scanner: largest jar a moderator can upload. |
 | `QUIRK_TRUST_PROXY` | off | Enable behind an HTTPS reverse proxy. |
 | `QUIRK_SECURE_COOKIES` | auto | `Secure` panel cookies: on when the site URL is https; `1`/`0` to force. |
 | `QUIRK_REMEMBER_DAYS` / `QUIRK_SESSION_MAX_DAYS` | `30` / `90` | "Keep me signed in": each use of the panel extends the session to 30 days, up to 90 days after signing in. |

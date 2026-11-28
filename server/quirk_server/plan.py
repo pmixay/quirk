@@ -25,6 +25,9 @@ class Step:
     kind: str
     label: str
     build: Callable[[AnalysisContext], dict[str, Any] | None]
+    #: Built again after each result until the builder returns ``None``
+    #: (one stored result per kind: the step merges its answers itself).
+    repeat: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +222,12 @@ def _mods(ctx: AnalysisContext) -> dict:
     from .modcheck import build_mod_scan_spec
 
     return build_mod_scan_spec(game_dirs(ctx.stage_raw("processes")))
+
+
+def _upload_files(ctx: AnalysisContext) -> dict | None:
+    from .modcheck.uploads import build_upload_spec
+
+    return build_upload_spec(ctx)
 
 
 def _user_roots(depth: int) -> list[dict]:
@@ -477,6 +486,9 @@ PLAN: tuple[Step, ...] = (
     Step("dll_scan", "Scanning DLL files", _dlls),
     Step("file_check", "Checking file types", _file_check),
     Step("stat_paths", "Verifying traced files", _stat_paths),
+    # Last: uploads only after every forensic step, and late enough that the
+    # mod_scan analysis (Modrinth lookups) normally finished.
+    Step("upload_files", "Sending unknown mods for analysis", _upload_files, repeat=True),
 )
 
 PLAN_KINDS = tuple(s.kind for s in PLAN)

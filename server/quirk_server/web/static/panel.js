@@ -21,6 +21,16 @@
         bug: '<rect width="8" height="14" x="8" y="6" rx="4"/><path d="m19 7-3 2"/><path d="m5 7 3 2"/><path d="m19 19-3-2"/><path d="m5 19 3-2"/><path d="M20 13h-4"/><path d="M4 13h4"/><path d="m10 4 1 2"/><path d="m14 4-1 2"/>',
         x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
         target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1.5v4"/><path d="M12 18.5v4"/><path d="M1.5 12h4"/><path d="M18.5 12h4"/>',
+        package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+        upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+        folder: '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+        database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+        globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+        history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+        file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+        shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+        trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+        cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
     };
     function icon(name) {
         const span = document.createElement("span");
@@ -461,11 +471,266 @@
             } }, "Change")));
     }
 
+    // ------------------------------------------------------------ mod scanner
+    // A separate page (#/mods): moderators drop up to 10 jars and get the
+    // server's deep analysis per jar, plus its hash lookups.
+    const MOD_MAX_FILES = 10;
+    const MOD_VERDICT = { clean: ["b-green", "Clean"], suspicious: ["b-amber", "Suspicious"], cheat: ["b-red", "Cheat"] };
+    const MOD_TABLE_ORDER = ["Signatures", "URLs and domains", "Runtime code loading", "Native libraries", "Mixins", "Java agent",
+        "Reflection into Minecraft", "Obfuscation", "Nested jars", "Packages", "Archive structure"];
+    S.mods = { cards: [], seq: 0, running: 0, queue: [] };
+
+    function human(n) {
+        if (!n) return "0 B";
+        const u = ["B", "KB", "MB", "GB"];
+        let i = 0, v = n;
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i += 1; }
+        return (i ? v.toFixed(1) : String(v)) + " " + u[i];
+    }
+
+    function maxModBytes() { return ((S.me && S.me.modscan_max_mb) || 50) * 1024 * 1024; }
+
+    function renderMods() {
+        stopTimers();
+        S.listEls = null;
+        S.lastHash = "";
+        const input = h("input", { type: "file", multiple: true, accept: ".jar,.zip", class: "hidden", tabindex: "-1" });
+        input.addEventListener("change", function () { queueFiles(input.files); input.value = ""; });
+        const pick = iconBtn("folder", "Choose jar files", function (e) { e.stopPropagation(); input.click(); }, "accent");
+        const drop = h("div", { class: "drop", role: "button", tabindex: "0", "aria-label": "Drop jar files here or choose them" },
+            h("span", { class: "drop-icon" }, icon("upload")),
+            h("div", { class: "drop-body minw0" },
+                h("div", { class: "drop-title", text: "Drop jars to scan" }),
+                h("div", { class: "drop-text", text: "Up to " + MOD_MAX_FILES + " files at once, .jar or .zip, " + (maxModBytes() >> 20) + " MB each" })),
+            pick, input);
+        drop.addEventListener("click", function () { input.click(); });
+        drop.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
+        ["dragenter", "dragover"].forEach(function (ev) {
+            drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); });
+        });
+        ["dragleave", "dragend"].forEach(function (ev) {
+            drop.addEventListener(ev, function (e) { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+        });
+        drop.addEventListener("drop", function (e) {
+            e.preventDefault(); drop.classList.remove("over");
+            if (e.dataTransfer && e.dataTransfer.files) queueFiles(e.dataTransfer.files);
+        });
+        const results = h("div", { class: "mod-results", id: "modResults" });
+        const recent = h("div", { class: "recent-list", id: "modRecent" });
+        app.replaceChildren(h("div", { class: "stack" },
+            h("div", { class: "card" },
+                h("div", { class: "detail-head mb" },
+                    h("div", { class: "detail-id" },
+                        h("a", { class: "icon-btn ghost", href: "#/", "data-tip": "All checks", "aria-label": "All checks" }, icon("back")),
+                        h("h1", { class: "page-title", text: "Mod scanner" })),
+                    h("div", { class: "actions" },
+                        iconBtn("trash", "Clear results", function () {
+                            S.mods.cards = S.mods.cards.filter(function (c) { return c.state === "uploading"; }); drawCards();
+                        }, "tip-left"))),
+                drop),
+            h("div", { class: "mods-grid" }, results,
+                h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", { text: "Recent" }),
+                    iconBtn("refresh", "Refresh", loadRecent, "ghost tip-left")), recent))));
+        drawCards();
+        loadRecent();
+    }
+
+    function queueFiles(list) {
+        let files = Array.prototype.slice.call(list || []);
+        if (!files.length) return;
+        if (files.length > MOD_MAX_FILES) {
+            toast("Up to " + MOD_MAX_FILES + " files at once: the first " + MOD_MAX_FILES + " are scanned");
+            files = files.slice(0, MOD_MAX_FILES);
+        }
+        files.forEach(function (f) {
+            const c = { id: ++S.mods.seq, name: f.name, size: f.size, state: "uploading", tab: null };
+            if (!/\.(jar|zip)$/i.test(f.name)) { c.state = "error"; c.error = "Only .jar and .zip files can be scanned."; }
+            else if (f.size > maxModBytes()) { c.state = "error"; c.error = "File too large: the limit is " + (maxModBytes() >> 20) + " MB."; }
+            else S.mods.queue.push({ card: c, file: f });
+            S.mods.cards.unshift(c);
+        });
+        drawCards();
+        pump();
+    }
+
+    function pump() {
+        while (S.mods.running < 2 && S.mods.queue.length) {
+            const job = S.mods.queue.shift();
+            S.mods.running += 1;
+            uploadOne(job).finally(function () { S.mods.running -= 1; pump(); });
+        }
+    }
+
+    async function uploadOne(job) {
+        const c = job.card;
+        try {
+            const r = await fetch("/api/panel/modscan", {
+                method: "POST", body: job.file,
+                headers: { "X-CSRF-Token": S.me.csrf, "Content-Type": "application/java-archive", "X-File-Name": encodeURIComponent(job.file.name) },
+            });
+            if (r.status === 401) { location.href = "/login"; return; }
+            const data = await r.json().catch(function () { return {}; });
+            if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+            c.state = "done"; c.data = data;
+        } catch (e) {
+            c.state = "error"; c.error = e.message;
+        }
+        drawCards();
+        loadRecent();
+    }
+
+    function drawCards() {
+        const box = document.getElementById("modResults");
+        if (!box) return;
+        box.replaceChildren.apply(box, S.mods.cards.map(modCard));
+        if (!S.mods.cards.length) box.appendChild(h("div", { class: "card mod-empty" },
+            h("span", { class: "drop-icon" }, icon("package")),
+            h("div", { class: "drop-text", text: "Results appear here. Every jar is unpacked and analysed on the server: code, metadata, mixins, nested jars and native libraries." })));
+    }
+
+    async function loadRecent() {
+        const box = document.getElementById("modRecent");
+        if (!box) return;
+        try {
+            const data = await api("GET", "/api/panel/modscan/recent");
+            box.replaceChildren.apply(box, data.files.map(function (f) {
+                const v = MOD_VERDICT[f.verdict] || ["b-neutral", "Not analysed"];
+                return h("button", { class: "recent-item", type: "button", onclick: function () { openStored(f.sha256, f.file_name); } },
+                    h("span", { class: "vdot " + v[0], "data-tip": v[1] }),
+                    h("span", { class: "recent-name", text: f.file_name || f.sha256.slice(0, 16) }),
+                    h("span", { class: "recent-src", "data-tip": f.source === "scan" ? "Uploaded by a check" : "Uploaded in the panel" },
+                        icon(f.source === "scan" ? "shield" : "upload")));
+            }));
+            if (!data.files.length) box.replaceChildren(h("p", { class: "empty", text: "No jars scanned yet." }));
+        } catch (e) { box.replaceChildren(h("p", { class: "empty", text: e.message })); }
+    }
+
+    async function openStored(sha, name) {
+        const have = S.mods.cards.find(function (c) { return c.data && c.data.sha256 === sha; });
+        if (have) {
+            const el = document.getElementById("mod-" + have.id);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+        }
+        const c = { id: ++S.mods.seq, name: name || sha.slice(0, 16), size: 0, state: "uploading", tab: null };
+        S.mods.cards.unshift(c); drawCards();
+        try { c.data = await api("GET", "/api/panel/modscan/" + sha); c.state = "done"; }
+        catch (e) { c.state = "error"; c.error = e.message; }
+        drawCards();
+    }
+
+    function lookupChip(cls, ico, text, tip, href) {
+        const inner = [icon(ico), h("span", { text: text })];
+        return href ? h("a", { class: "lookup " + cls, href: href, target: "_blank", rel: "noopener noreferrer", "data-tip": tip }, inner)
+            : h("span", { class: "lookup " + cls, "data-tip": tip }, inner);
+    }
+
+    function lookupRow(d) {
+        const L = d.lookups || {}, out = [];
+        if (L.override) out.push(lookupChip(L.override.verdict === "cheat" ? "bad" : "ok", "shield", "Marked " + L.override.verdict + " by a moderator",
+            L.override.note || "Moderator override by hash"));
+        if (L.hashdb === "hack") out.push(lookupChip("bad", "database", "Known cheat", "Hash database: this exact file is a known cheat"));
+        else if (L.hashdb === "normal") out.push(lookupChip("ok", "database", "Known clean build", "Hash database: this exact file is a verified build"));
+        else out.push(lookupChip("plain", "database", "Not in the hash DB", "The hash database does not know this exact file"));
+        const m = L.modrinth || {};
+        if (m.status === "found") out.push(lookupChip("ok", "globe", "Modrinth: " + (m.title || "published") + (m.version ? " " + m.version : ""),
+            "This exact file is published on Modrinth", m.url));
+        else if (m.status === "not_found") out.push(lookupChip("plain", "globe", "Not on Modrinth", "No Modrinth project publishes this exact file"));
+        else if (m.status === "error") out.push(lookupChip("warn", "globe", "Modrinth lookup failed", m.error || "Modrinth did not answer"));
+        else out.push(lookupChip("plain", "globe", m.status === "disabled" ? "Modrinth lookups off" : "Modrinth not checked", "Modrinth was not asked about this file"));
+        const seen = (L.cache && L.cache.seen_count) || 0;
+        out.push(lookupChip("plain", "history", seen ? "Seen in " + seen + (seen === 1 ? " check" : " checks") : "Not seen in checks",
+            "Checks whose mod scan found this exact file"));
+        if (d.cached) out.push(lookupChip("plain", "cpu", "Analysis reused", "Analysed before with the same rules, not recomputed"));
+        return h("div", { class: "lookups" }, out);
+    }
+
+    function metaGrid(d) {
+        const m = d.meta || {};
+        const rows = [["Name", m.name], ["Mod id", m.mod_id], ["Version", m.version], ["Loader", m.loader],
+            ["Authors", (m.authors || []).join(", ")], ["Entry point", m.main_class], ["Metadata", (m.sources || []).join(", ")]];
+        const kv = h("dl", { class: "kv meta-kv" });
+        rows.forEach(function (r) {
+            if (!r[1]) return;
+            kv.appendChild(h("dt", { text: r[0] })); kv.appendChild(h("dd", { text: String(r[1]) }));
+        });
+        return kv.childNodes.length ? kv : h("p", { class: "meta-none", text: "No mod metadata in this jar." });
+    }
+
+    function modDetails(d) {
+        const st = d.stats || {};
+        const stats = h("div", { class: "stats" }, [["Entries", st.entries], ["Classes", st.classes_parsed], ["Nested jars", st.nested],
+            ["Native libraries", st.natives], ["Size", human(d.size)],
+            ["Analysis", st.elapsed_ms !== undefined ? (st.elapsed_ms / 1000).toFixed(1) + " s" : undefined]]
+            .filter(function (kv) { return kv[1] !== undefined && kv[1] !== null; })
+            .map(function (kv) { return h("div", { class: "stat" }, h("div", { class: "v", text: String(kv[1]) }), h("div", { class: "l", text: kv[0] })); }));
+        const hashes = { title: "Hashes", columns: ["Algorithm", "Value"], rows: [["SHA-256", d.sha256], ["SHA-512", d.sha512], ["SHA-1", d.sha1], ["MD5", d.md5]] };
+        const tables = (d.tables || []).slice().sort(function (a, b) { return MOD_TABLE_ORDER.indexOf(a.title) - MOD_TABLE_ORDER.indexOf(b.title); });
+        return h("div", null, stats,
+            tables.map(function (t) { return tableEl(t, "mod:" + d.sha256 + ":" + t.title); }),
+            tableEl(hashes, "mod:" + d.sha256 + ":hashes"));
+    }
+
+    function modSwitcher(c) {
+        const d = c.data;
+        const count = { detect: 0, warning: 0, info: 0 };
+        d.findings.forEach(function (f) { count[f.severity] += 1; });
+        if (!c.tab) c.tab = count.detect ? "detect" : count.warning ? "warning" : count.info ? "info" : "details";
+        const body = h("div");
+        const tabs = h("div", { class: "seg" });
+        function show(tab) {
+            c.tab = tab;
+            tabs.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === tab); });
+            if (tab === "details") { body.replaceChildren(modDetails(d)); return; }
+            const list = d.findings.filter(function (f) { return f.severity === tab; });
+            body.replaceChildren(list.length ? h("div", { class: "findings" }, list.map(findingEl))
+                : h("p", { class: "empty", text: tab === "detect" ? "No detections." : tab === "warning" ? "No warnings." : "Nothing here." }));
+        }
+        TABS.forEach(function (t) {
+            tabs.appendChild(h("button", { class: "seg-btn", type: "button", "data-tab": t[0], onclick: function () { show(t[0]); } },
+                t[1], t[0] !== "details" ? h("span", { class: "circle " + t[0], text: count[t[0]] }) : null));
+        });
+        show(c.tab);
+        return h("div", { class: "mod-switch" }, tabs, body);
+    }
+
+    function modCard(c) {
+        const remove = iconBtn("x", "Remove from the list", function () {
+            S.mods.cards = S.mods.cards.filter(function (x) { return x !== c; }); drawCards();
+        }, "ghost tip-left");
+        if (c.state !== "done") {
+            const badge = c.state === "uploading" ? h("span", { class: "badge b-aqua b-live", text: "Analyzing" }) : h("span", { class: "badge b-red", text: "Failed" });
+            return h("div", { class: "card mod-card", id: "mod-" + c.id },
+                h("div", { class: "mod-head" },
+                    h("div", { class: "mod-title minw0" }, h("span", { class: "mod-ico" }, icon("file")), h("span", { class: "mod-name", text: c.name }), badge),
+                    c.state === "error" ? remove : null),
+                c.state === "error" ? h("div", { class: "mod-error", text: c.error }) : null);
+        }
+        const d = c.data;
+        const v = MOD_VERDICT[d.verdict] || MOD_VERDICT.clean;
+        const copy = iconBtn("copy", "Copy SHA-256", function () { copyWith(copy, d.sha256, "SHA-256"); });
+        return h("div", { class: "card mod-card v-" + d.verdict, id: "mod-" + c.id },
+            h("div", { class: "mod-head" },
+                h("div", { class: "mod-title minw0" },
+                    h("span", { class: "mod-ico" }, icon("file")),
+                    h("span", { class: "mod-name", text: d.file_name || c.name }),
+                    h("span", { class: "badge " + v[0], text: v[1] }),
+                    h("span", { class: "badge b-neutral", text: human(d.size) })),
+                h("div", { class: "actions" }, copy, remove)),
+            lookupRow(d),
+            metaGrid(d),
+            modSwitcher(c));
+    }
+
     // ------------------------------------------------------------------ boot
     function route() {
         const m = location.hash.match(/^#\/pin\/([0-9A-Za-z]{6})$/);
         S.eta = null; S.etaFilter = null;
-        if (m) { S.lastHash = ""; S.tab = null; renderDetail(m[1].toUpperCase()); } else renderHome();
+        const mods = location.hash === "#/mods";
+        const btn = document.getElementById("modsBtn");
+        if (btn) btn.classList.toggle("on", mods);
+        if (mods) renderMods();
+        else if (m) { S.lastHash = ""; S.tab = null; renderDetail(m[1].toUpperCase()); } else renderHome();
     }
 
     async function boot() {
@@ -473,6 +738,7 @@
         const right = document.getElementById("topRight");
         right.replaceChildren(
             h("span", { class: "user-chip", "data-tip": S.me.is_admin ? "Admin" : "Moderator" }, icon("user"), S.me.username),
+            h("a", { class: "icon-btn", id: "modsBtn", href: "#/mods", "data-tip": "Mod scanner", "aria-label": "Mod scanner" }, icon("package")),
             S.me.is_admin ? iconBtn("users", "Moderators", usersModal) : null,
             iconBtn("key", "Change password", passwordModal),
             iconBtn("logout", "Sign out", async function () {

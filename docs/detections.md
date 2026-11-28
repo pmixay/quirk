@@ -151,6 +151,18 @@ any depth, see [nested-jars.md](nested-jars.md); versioned file
 names (`sodium-fabric-0.5.8+mc1.20.1.jar` vs "Sodium") are not "renamed". The false-positive review of
 the name list and heuristics is in [modcheck-fp-analysis.md](modcheck-fp-analysis.md).
 
+## Uploaded mods (deep analysis)
+
+Jars the hash DB, the mod cache and Modrinth cannot resolve are uploaded at the end of the scan and analysed on the
+server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the panel's Mod scanner.
+
+| Check | Level |
+|---|---|
+| Cheat package path or brand anywhere in an uploaded jar (all entries, nested jars); memory signature in a class name or class reference; cheat-client website/auth host in the code; native code with cheat strings or that attaches to the JVM and names Minecraft classes | detect |
+| Native code naming Minecraft classes; loads code from the internet; 4+ cheat-module names as strings; Discord webhook; Java agent targeting the game; heavy obfuscation or a cheat-favoured obfuscator; encrypted class entries; overlapping entries, zip bomb, zip quine; mod file changed during the check; uploaded bytes do not match the mod scan; unrequested upload | warning |
+| Commercial obfuscator; short class names; knockback-packet mixin; Windows natives; agent entry point; defineClass in own code; Minecraft code/reflection without metadata; unusual zip structure; analysis stopped early; mod file removed during the check | info |
+| Memory signature in a string literal | the signature's level (code level when the literal is a class path) |
+
 ## Prefetch
 
 | Check | Level |

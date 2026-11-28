@@ -47,6 +47,7 @@ STAGE_TITLES = {
     "dll_scan": "DLL files",
     "file_check": "File types",
     "stat_paths": "Traced files",
+    "upload_files": "Uploaded mods",
 }
 
 
@@ -116,6 +117,10 @@ class AnalysisRunner:
 
                     self._modchecker = ModChecker(self.db, self.settings)
                 return self._modchecker.analyze
+            if kind == "upload_files":
+                from ..modcheck.uploads import analyze as analyze_uploads
+
+                return analyze_uploads
             return self._analyzers.get(kind)
 
     def submit(self, pin_id: int, kind: str) -> None:
