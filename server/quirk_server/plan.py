@@ -42,6 +42,25 @@ def looks_like_minecraft(cmdline: str | None) -> bool:
     return any(m in low for m in sig.MINECRAFT_CMDLINE_MARKERS)
 
 
+#: Shown at the bottom of the scanner window and as a banner in the panel.
+NO_GAME_NOTICE = {"code": "no_game", "text": "No game instance detected"}
+
+
+def no_game_instance(processes: dict | None) -> bool:
+    """True when the process list is known and no Minecraft game runs: no
+    java/javaw process at all, or only java processes whose command line was
+    read and does not look like Minecraft (an unreadable command line counts
+    as a possible game)."""
+    if not processes:
+        return False
+    return not any(not p.get("cmdline") or looks_like_minecraft(p.get("cmdline")) for p in java_processes(processes))
+
+
+def notices(ctx: AnalysisContext) -> list[dict]:
+    """Notices the scanner shows to the player (codes plus text)."""
+    return [NO_GAME_NOTICE] if no_game_instance(ctx.stage_raw("processes")) else []
+
+
 def _arg_value(cmdline: str, name: str) -> str | None:
     try:
         parts = shlex.split(cmdline, posix=False)

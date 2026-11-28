@@ -22,7 +22,7 @@ from ..analysis.context import unpack_raw
 from ..config import Settings
 from ..db import Database
 from ..keys import load_or_create_identity, public_key_b64
-from ..plan import PLAN
+from ..plan import PLAN, no_game_instance
 from ..ratelimit import RateLimiter
 from ..report import normalize_severity
 
@@ -448,10 +448,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 counts[f["severity"]] = counts.get(f["severity"], 0) + 1
         for f in integrity:
             counts[f["severity"]] += 1
+        proc = core.db.query_one("SELECT raw FROM results WHERE pin_id = ? AND kind = 'processes'", (pid,))
         out = {
             **pin_summary(row),
             "counts": counts,
             "integrity": integrity,
+            "no_game": bool(proc and proc["raw"] and no_game_instance(unpack_raw(proc["raw"]))),
             "stages": stages,
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             "now": store.now(),

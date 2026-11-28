@@ -288,7 +288,16 @@
         }
 
         const side = h("div", { class: "stack" }, timelineView(d), d.debug ? debugView(d) : null);
-        return h("div", { class: "stack" }, head, progress, h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
+        return h("div", { class: "stack" }, head, progress, d.no_game ? noGameBanner() : null,
+            h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
+    }
+
+    function noGameBanner() {
+        return h("div", { class: "card banner-warn", role: "alert" },
+            h("span", { class: "banner-icon", text: "!" }),
+            h("div", { class: "minw0" },
+                h("div", { class: "banner-title", text: "No game instance detected" }),
+                h("div", { class: "banner-text", text: "Minecraft was not running during the check, so the game itself could not be inspected." })));
     }
 
     function allFindings(d) {

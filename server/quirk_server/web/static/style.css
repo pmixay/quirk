@@ -225,6 +225,10 @@ tr.click:hover td { background: rgba(52, 230, 212, .05); }
 .actions { display: flex; gap: 8px; }
 
 .progress-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; }
+.banner-warn { display: flex; gap: 18px; align-items: center; border-color: var(--amber); background: linear-gradient(90deg, var(--amber-bg), transparent 70%), var(--card); }
+.banner-icon { flex: none; width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--amber); color: #1d1300; font: 800 30px/1 var(--head); }
+.banner-title { font-family: var(--head); font-size: 22px; font-weight: 700; color: var(--amber); }
+.banner-text { margin-top: 6px; color: var(--text); font-size: 15px; }
 .stage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .stage-name { font: 600 20px var(--head); }
 .stage-pct { font: 700 30px var(--head); color: var(--aqua); }

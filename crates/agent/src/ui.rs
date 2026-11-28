@@ -25,6 +25,12 @@ pub fn task_finished(id: u32, label: &str) {
     imp::task_finished(id, label)
 }
 
+/// Notices from the server (e.g. "No game instance detected"); replaces the
+/// previous set. Shown at the bottom of the window with a "!" icon.
+pub fn notices(list: &[quirk_proto::msg::Notice]) {
+    imp::notices(list)
+}
+
 /// Called by the transport before a retry after a network failure.
 pub fn retrying(attempt: u32, err: &str) {
     imp::retrying(attempt, err)

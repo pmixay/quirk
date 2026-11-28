@@ -66,6 +66,17 @@ pub fn task_finished(id: u32, label: &str) {
     end_line(&mut out);
 }
 
+pub fn notices(list: &[quirk_proto::msg::Notice]) {
+    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    for n in list {
+        if !n.text.is_empty() && !shown.contains(&n.code) {
+            shown.push(n.code.clone());
+            println(&format!("  ! {}", n.text));
+        }
+    }
+}
+
 pub fn retrying(attempt: u32, _err: &str) {
     println(&format!("  Connection problem, retrying ({attempt}/8)..."));
 }

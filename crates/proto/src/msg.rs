@@ -109,7 +109,11 @@ pub enum ClientMsg {
 pub enum ServerMsg {
     Task(Task),
     Ack,
-    Done { message: String },
+    Done {
+        message: String,
+        #[serde(default)]
+        notices: Vec<Notice>,
+    },
     Abort { reason: String },
 }
 
@@ -125,6 +129,19 @@ pub struct Task {
     #[serde(default)]
     pub total: u32,
     pub spec: TaskSpec,
+    /// Notices the scanner shows to the player (e.g. no game running).
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+}
+
+/// A short warning the server wants the player to see, e.g.
+/// `{"code": "no_game", "text": "No game instance detected"}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -52,6 +52,7 @@ pub fn run(session: Session, accepted: Accepted, exe: &Path) -> Result<Outcome, 
     loop {
         match reply {
             ServerMsg::Task(task) => {
+                ui::notices(&task.notices);
                 let msg = run_task(&session, task, hb);
                 if USER_ABORT.load(Ordering::Relaxed) {
                     let _ = lock(&session).send(&ClientMsg::Abort { reason: "cancelled by the player".into() });
@@ -59,7 +60,10 @@ pub fn run(session: Session, accepted: Accepted, exe: &Path) -> Result<Outcome, 
                 }
                 reply = lock(&session).send(&msg)?;
             }
-            ServerMsg::Done { .. } => return Ok(Outcome::Done),
+            ServerMsg::Done { notices, .. } => {
+                ui::notices(&notices);
+                return Ok(Outcome::Done);
+            }
             ServerMsg::Abort { reason } => return Ok(Outcome::Aborted(reason)),
             ServerMsg::Ack => {
                 reply = lock(&session).send(&ClientMsg::Next)?;

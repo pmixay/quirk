@@ -108,7 +108,7 @@ fn handle(stream: &mut TcpStream, id: &ServerIdentity, st: &Arc<Mutex<State>>, e
                     h.update(&exe[..4]);
                     h.update(&exe[exe.len() - 3..]);
                     s.challenge_ok = Some(digest_hex == hex::encode(h.finalize()) && file_size == exe.len() as u64);
-                    ServerMsg::Task(Task { id: 1, label: "system".into(), step: 1, total: 2, spec: TaskSpec::SystemInfo })
+                    ServerMsg::Task(Task { id: 1, label: "system".into(), step: 1, total: 2, spec: TaskSpec::SystemInfo, notices: vec![] })
                 }
                 ClientMsg::Progress { .. } => {
                     s.progress_msgs += 1;
@@ -123,13 +123,14 @@ fn handle(stream: &mut TcpStream, id: &ServerIdentity, st: &Arc<Mutex<State>>, e
                             step: 2,
                             total: 2,
                             spec: TaskSpec::StatPaths(msg::StatPathsSpec { paths: vec![tmpdir.to_string()], hash_max_bytes: 0 }),
+                            notices: vec![msg::Notice { code: "no_game".into(), text: "No game instance detected".into() }],
                         }),
-                        _ => ServerMsg::Done { message: "ok".into() },
+                        _ => ServerMsg::Done { message: "ok".into(), notices: vec![] },
                     }
                 }
                 ClientMsg::TaskFailed { task_id, error, .. } => {
                     s.results.push(format!("{task_id}:failed:{error}"));
-                    ServerMsg::Done { message: "ok".into() }
+                    ServerMsg::Done { message: "ok".into(), notices: vec![] }
                 }
                 _ => ServerMsg::Ack,
             };

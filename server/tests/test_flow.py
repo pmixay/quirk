@@ -422,3 +422,38 @@ def test_default_urls():
     s = Settings()
     assert s.public_url == "https://check.arbuz.lol" and s.api_url == "https://check.arbuz.lol/api"
     assert Settings(api_url_override="https://api.example.com/v1/").api_url == "https://api.example.com/v1"
+
+
+def test_no_game_instance_notice(env):
+    client, core = env
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    reply = agent.answer_challenge()
+    notices_seen = []
+    while reply["type"] == "task":
+        notices_seen.append(reply.get("notices"))
+        result = benign_result(reply)
+        if result["kind"] == "processes":
+            result["processes"] = [p for p in result["processes"] if p["name"] != "javaw.exe"]
+        reply = agent.send({"type": "result", "task_id": reply["id"], "elapsed_ms": 10, "result": result})
+    assert reply["type"] == "done"
+    notice = {"code": "no_game", "text": "No game instance detected"}
+    # before the process list arrives nothing is known; afterwards every message carries it
+    assert notices_seen[0] == [] and notice in notices_seen[-1] and notice in reply["notices"]
+    wait_analysis(core, pin)
+    d = client.get(f"/api/panel/pins/{pin}").json()
+    assert d["no_game"] is True
+
+
+def test_game_running_has_no_notice(env):
+    client, core = env
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    final, _ = run_scan(agent)
+    assert final["type"] == "done" and final["notices"] == []
+    wait_analysis(core, pin)
+    assert client.get(f"/api/panel/pins/{pin}").json()["no_game"] is False

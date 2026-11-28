@@ -38,6 +38,7 @@ from . import protocol, store
 from .analysis.context import AnalysisContext, pack_raw
 from .embed import Challenge, token_hash
 from .plan import PLAN, _arg_value, java_processes, looks_like_minecraft, skipped_report
+from .plan import notices as plan_notices
 from .store import add_event, integrity
 
 log = logging.getLogger("quirk.agent")
@@ -417,11 +418,13 @@ class AgentService:
                 "UPDATE pins SET current_task = ?, progress_pct = ?, progress_msg = ? WHERE id = ?",
                 (step.kind, int((idx - 1) * 100 / len(PLAN)), step.label, pin_id),
             )
-            return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN), "spec": spec}
+            return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN), "spec": spec,
+                    "notices": plan_notices(actx)}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
         add_event(self.db, pin_id, "info", "Scan finished.")
         return self._close(c, sess, pin_id, P.FINISHED,
-                           {"type": "done", "message": "Scan finished. Results were sent to your moderator."})
+                           {"type": "done", "message": "Scan finished. Results were sent to your moderator.",
+                            "notices": plan_notices(actx)})
 
     def _close(self, c, sess, pin_id: int, status: str | None, reply: dict) -> dict:
         c.execute("UPDATE sessions SET closed = 1, task_id = NULL, task_kind = NULL WHERE id = ?", (sess["id"],))

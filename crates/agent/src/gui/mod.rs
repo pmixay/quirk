@@ -1,7 +1,8 @@
 //! Windows GUI in the web panel's style: a logo + wordmark header with the
-//! PIN and server, one card with the active screen (PIN entry, scan progress
-//! with stage, percent, a thick bar and an ETA box, or a result / problem
-//! screen with a round status icon), and web-like buttons. Text uses the
+//! PIN, one card with the active screen (PIN entry, scan progress with stage,
+//! percent, a thick bar and an ETA box, or a result / problem screen with a
+//! round status icon), server notices at the bottom of the card ("!" icon,
+//! e.g. no game running), and web-like buttons. Text uses the
 //! embedded Montserrat and Benzin fonts. The window is always created first
 //! and the process only exits when the player closes it (or after a short
 //! delay with `--no-wait`, for tests).
@@ -115,6 +116,8 @@ struct Shared {
     status: String,
     /// Inline PIN-entry error.
     error: String,
+    /// Server notices shown at the bottom of the card.
+    notices: Vec<String>,
     pin_from_entry: bool,
     worker_done: bool,
     close_requested: bool,
@@ -134,6 +137,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     started_at: None,
     status: String::new(),
     error: String::new(),
+    notices: Vec::new(),
     pin_from_entry: false,
     worker_done: false,
     close_requested: false,
@@ -204,6 +208,11 @@ pub fn progress(_id: u32, label: &str, pct: u8, _message: &str) {
 
 pub fn task_finished(_id: u32, _label: &str) {
     update(|s| s.task_pct = 100);
+}
+
+pub fn notices(list: &[quirk_proto::msg::Notice]) {
+    let texts: Vec<String> = list.iter().filter(|n| !n.text.is_empty()).map(|n| n.text.clone()).collect();
+    update(|s| s.notices = texts);
 }
 
 pub fn retrying(attempt: u32, _err: &str) {
@@ -1069,7 +1078,6 @@ struct View {
     phase: Phase,
     problem: Option<Problem>,
     pin: String,
-    host: String,
     label: String,
     pct: u8,
     step: u32,
@@ -1078,6 +1086,7 @@ struct View {
     tick: Option<u64>,
     status: String,
     error: String,
+    notices: Vec<String>,
     version: u64,
 }
 
@@ -1087,7 +1096,6 @@ fn snapshot() -> View {
         phase: s.phase,
         problem: s.problem.clone(),
         pin: s.pin.clone(),
-        host: s.host.clone(),
         label: s.task_label.clone(),
         pct: s.task_pct,
         step: s.step,
@@ -1096,6 +1104,7 @@ fn snapshot() -> View {
         tick: scan_tick(&s),
         status: s.status.clone(),
         error: s.error.clone(),
+        notices: s.notices.clone(),
         version: s.version,
     }
 }
@@ -1137,14 +1146,14 @@ unsafe fn paint(hwnd: HWND) {
 
 unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, logo: wm::HICON, v: &View) {
     fill(hdc, client, BG);
-    // Header: logo, wordmark, and the PIN and server once a check started.
+    // Header: logo, wordmark, and the PIN once a check started.
     if !logo.is_null() {
         let s = sc(36, dpi);
         wm::DrawIconEx(hdc, sc(24, dpi), sc(20, dpi), logo, s, s, 0, null_mut(), wm::DI_NORMAL);
     }
     text(hdc, "quirk", &rect(70, 18, 250, 58, dpi), f.brand, TEXT, LINE);
     if !v.pin.is_empty() && v.phase != Phase::PinEntry {
-        draw_ident(hdc, dpi, f, &v.pin, &v.host);
+        draw_ident(hdc, dpi, f, &v.pin);
     }
     round_rect(hdc, &CARD_AREA.at(dpi), sc(16, dpi), CARD, Some(BORDER));
 
@@ -1160,14 +1169,30 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, logo: wm
         Phase::Message => {
             if let Some(p) = &v.problem {
                 draw_message(hdc, dpi, f, p);
+                // only the Close button sits on the right of this row
+                if p.action == Action::None {
+                    draw_notices(hdc, dpi, f, &v.notices);
+                }
             }
         }
-        Phase::Connecting | Phase::Scanning | Phase::Stopping => draw_progress(hdc, dpi, f, v),
+        Phase::Connecting | Phase::Scanning | Phase::Stopping => {
+            draw_progress(hdc, dpi, f, v);
+            draw_notices(hdc, dpi, f, &v.notices);
+        }
     }
 }
 
-/// Compact header row, right-aligned: server host, then a `PIN A8SJ3X` chip.
-unsafe fn draw_ident(hdc: gdi::HDC, dpi: u32, f: &Fonts, pin: &str, host: &str) {
+/// Bottom-left of the card: amber "!" icon and the notice text (the first
+/// one; the server sends at most a couple).
+unsafe fn draw_notices(hdc: gdi::HDC, dpi: u32, f: &Fonts, notices: &[String]) {
+    let Some(first) = notices.first() else { return };
+    let (cx, cy, d) = (sc(56, dpi), sc(281, dpi), sc(24, dpi));
+    status_icon(hdc, cx, cy, d, IconKind::Warning);
+    text(hdc, first, &rect(76, 266, 362, 296, dpi), f.body_bold, AMBER_TEXT, LINE);
+}
+
+/// Compact header row, right-aligned `PIN A8SJ3X` chip.
+unsafe fn draw_ident(hdc: gdi::HDC, dpi: u32, f: &Fonts, pin: &str) {
     let (pad, gap) = (sc(14, dpi), sc(10, dpi));
     let label_w = text_width(hdc, "PIN", f.body_bold);
     let pin_w = text_width(hdc, pin, f.pin);
@@ -1177,10 +1202,6 @@ unsafe fn draw_ident(hdc: gdi::HDC, dpi: u32, f: &Fonts, pin: &str, host: &str) 
     round_rect(hdc, &chip, sc(10, dpi), CARD, Some(BORDER2));
     text(hdc, "PIN", &RECT { left: left + pad, right: left + pad + label_w + sc(2, dpi), ..chip }, f.body_bold, TEXT2, LINE);
     text(hdc, pin, &RECT { left: left + pad + label_w + gap, ..chip }, f.pin, TEXT, LINE);
-    if !host.is_empty() {
-        let r = RECT { left: sc(200, dpi), top: chip.top, right: left - sc(14, dpi), bottom: chip.bottom };
-        text(hdc, host, &r, f.body, TEXT2, LINE_RIGHT);
-    }
 }
 
 /// Result / problem screen: round icon, title, explanation.
@@ -1229,7 +1250,8 @@ unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     } else {
         ("Keep this window open until the check is finished.", TEXT2)
     };
-    text(hdc, line, &rr(44, 212, 360, 302), f.body, color, WRAP);
+    let line_bottom = if v.notices.is_empty() { 302 } else { 262 };
+    text(hdc, line, &rr(44, 212, 360, line_bottom), f.body, color, WRAP);
 
     let eta_box = ETA_BOX.at(dpi);
     round_rect(hdc, &eta_box, sc(12, dpi), CARD2, Some(BORDER));
