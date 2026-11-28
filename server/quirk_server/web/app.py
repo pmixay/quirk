@@ -268,12 +268,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "pin": row["pin"], "filename": P.download_filename(row["pin"]),
                 "expires_in": max(0, row["expires_at"] - store.now())}
 
-    @app.get("/download/{pin}")
+    @app.get("/api/download/{pin}")
     def download(pin: str, request: Request) -> Response:
         ip = client_ip(request, settings)
         row = _check_pin(pin, ip)
         try:
-            patched = core.agent_binary.patch(row["pin"], settings.public_url, core.public_key)
+            patched = core.agent_binary.patch(row["pin"], settings.api_url, core.public_key)
         except (OSError, embed.EmbedError) as e:
             log.error("agent patch failed: %s", e)
             raise HTTPException(503, "The scanner is not available right now. Tell your moderator.") from e
@@ -302,6 +302,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if reply.text:
             return Response(reply.body, status_code=reply.status, media_type="text/plain")
         return Response(reply.body, status_code=reply.status, media_type="application/octet-stream")
+
+    @app.get("/api/agent/pubkey")
+    def agent_pubkey() -> Response:
+        """Server public key for agents that were not downloaded through the
+        site (the normal path pins the key in the patched binary)."""
+        return Response(core.public_key, media_type="text/plain")
 
     @app.post("/api/agent/hello")
     async def agent_hello(request: Request) -> Response:

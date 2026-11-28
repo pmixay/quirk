@@ -65,8 +65,15 @@ uv run quirk-server user add admin --admin
 ```
 
 ```bash
-QUIRK_PUBLIC_URL=https://quirk.example.com QUIRK_AGENT_EXE=/srv/quirk/quirk.exe uv run quirk-server serve
+QUIRK_AGENT_EXE=/srv/quirk/quirk.exe uv run quirk-server serve
 ```
+
+Production layout (the defaults): the site is `https://check.arbuz.lol` (public code page `/`,
+moderator panel `/panel`) and everything machine-facing is served under `https://check.arbuz.lol/api`:
+agent endpoints `/api/agent/hello`, `/api/agent/msg`, `/api/agent/pubkey`, downloads
+`/api/download/<PIN>`, and the panel/public JSON. Forward the whole host to the server without
+rewriting paths. The agent's API base defaults to `https://check.arbuz.lol/api`; downloaded copies carry
+the API base of the server they came from.
 
 Put the server behind an HTTPS reverse proxy (`QUIRK_TRUST_PROXY=1`, `QUIRK_SECURE_COOKIES=1`). Agent
 traffic is end-to-end encrypted on top of TLS, so a TLS-intercepting proxy or antivirus on the player's
@@ -74,7 +81,8 @@ PC can neither read nor alter it.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `QUIRK_PUBLIC_URL` | `http://127.0.0.1:8080` | URL players and agents use; patched into every download. |
+| `QUIRK_PUBLIC_URL` | `https://check.arbuz.lol` | Site URL players open (public page, panel). Set `http://127.0.0.1:8080` for local development. |
+| `QUIRK_API_URL` | `<public URL>/api` | API base patched into every downloaded agent. |
 | `QUIRK_AGENT_EXE` | `./dist/quirk.exe` | Unmodified release `quirk.exe` from CI. |
 | `QUIRK_DATA_DIR` | `./data` | SQLite database and the server key (`server_key`, keep it secret and backed up). |
 | `QUIRK_HOST` / `QUIRK_PORT` | `0.0.0.0` / `8080` | Listen address. |

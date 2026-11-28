@@ -52,7 +52,7 @@
                 note(data.detail || "Something went wrong. Try again.", "error");
                 return;
             }
-            const url = "/download/" + encodeURIComponent(data.pin);
+            const url = "/api/download/" + encodeURIComponent(data.pin);
             fileName.textContent = data.filename;
             retry.onclick = function (ev) { ev.preventDefault(); startDownload(url, data.filename); };
             startDownload(url, data.filename);

@@ -151,10 +151,10 @@ class AgentBinary:
         except (OSError, EmbedError) as e:
             return f"error: {e}"
 
-    def patch(self, pin: str, public_url: str, server_pk_b64: str) -> PatchedAgent:
+    def patch(self, pin: str, api_url: str, server_pk_b64: str) -> PatchedAgent:
         base, offset = self._load()
         token = base64.b64encode(os.urandom(32)).decode()
-        slot = encode_slot({"v": 1, "pin": pin, "token": token, "url": public_url.rstrip("/"), "pk": server_pk_b64})
+        slot = encode_slot({"v": 1, "pin": pin, "token": token, "url": api_url.rstrip("/"), "pk": server_pk_b64})
         data = base[:offset] + slot + base[offset + SLOT_SIZE :]
         return PatchedAgent(data, hashlib.sha256(data).hexdigest(), token, make_challenges(data, offset))
 

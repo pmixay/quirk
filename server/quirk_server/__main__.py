@@ -29,6 +29,8 @@ def _settings(args: argparse.Namespace) -> Settings:
         v = getattr(args, attr, None)
         if v:
             setattr(s, attr, v)
+    if getattr(args, "api_url", None):
+        s.api_url_override = args.api_url
     if getattr(args, "agent_exe", None):
         s.agent_exe = Path(args.agent_exe)
     return s
@@ -63,7 +65,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         else:
             logging.warning("no moderator accounts yet: run `quirk-server user add <name> --admin` "
                             "or start with QUIRK_ADMIN_PASSWORD set")
-    logging.info("public URL: %s", settings.public_url)
+    logging.info("site URL: %s, API URL: %s", settings.public_url, settings.api_url)
     logging.info("agent binary: %s", core.agent_binary.status())
     logging.info("server public key: %s", core.public_key)
     uvicorn.run(app, host=settings.host, port=settings.port, proxy_headers=settings.trust_proxy,
@@ -118,7 +120,8 @@ def main(argv: list[str] | None = None) -> None:
     sp = sub.add_parser("serve", help="run the web server")
     sp.add_argument("--host")
     sp.add_argument("--port", type=int)
-    sp.add_argument("--public-url", help="URL players/agents use to reach this server")
+    sp.add_argument("--public-url", help="site URL players open (default https://check.arbuz.lol)")
+    sp.add_argument("--api-url", help="API base patched into agents (default <public-url>/api)")
     sp.add_argument("--agent-exe", help="path to the release quirk.exe")
     sp.set_defaults(func=cmd_serve)
 

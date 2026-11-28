@@ -100,13 +100,13 @@ def download(client, pin: str) -> tuple[bytes, dict]:
     r = client.post("/api/public/verify", json={"pin": pin.lower()})
     assert r.status_code == 200, r.text
     assert r.json()["filename"] == f"quirk-{pin}.exe"
-    r = client.get(f"/download/{pin}")
+    r = client.get(f"/api/download/{pin}")
     assert r.status_code == 200
     assert f'filename="quirk-{pin}.exe"' in r.headers["content-disposition"]
     exe = r.content
     off = embed.find_slot(exe)
     payload = embed.decode_slot(exe[off:off + embed.SLOT_SIZE])
-    assert payload["pin"] == pin and payload["url"] == "http://testserver"
+    assert payload["pin"] == pin and payload["url"] == "http://testserver/api"
     return exe, payload
 
 
@@ -294,7 +294,7 @@ def test_expired_pin(env):
     pin = new_pin(client)
     core.db.execute("UPDATE pins SET expires_at = ? WHERE pin = ?", (int(time.time()) - 1, pin))
     assert client.post("/api/public/verify", json={"pin": pin}).status_code == 410
-    assert client.get(f"/download/{pin}").status_code == 410
+    assert client.get(f"/api/download/{pin}").status_code == 410
     core.sweep()
     assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "expired"
 
@@ -405,3 +405,20 @@ def test_sweeper_stops_scan_past_deadline(env):
     core.db.execute("UPDATE pins SET expires_at = ? WHERE pin = ?", (int(time.time()) - 1, pin))
     core.sweep()
     assert client.get(f"/api/panel/pins/{pin}").json()["status"] == "failed"
+
+
+def test_api_base_and_pubkey(env):
+    client, core = env
+    assert core.settings.api_url == "http://testserver/api"
+    r = client.get("/api/agent/pubkey")
+    assert r.status_code == 200 and r.text == core.public_key
+    import base64
+    assert len(base64.b64decode(r.text)) == 32
+
+
+def test_default_urls():
+    from quirk_server.config import Settings
+
+    s = Settings()
+    assert s.public_url == "https://check.arbuz.lol" and s.api_url == "https://check.arbuz.lol/api"
+    assert Settings(api_url_override="https://api.example.com/v1/").api_url == "https://api.example.com/v1"

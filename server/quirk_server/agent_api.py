@@ -160,7 +160,7 @@ class AgentService:
                               f"Agent from {ip} presented a download token that does not belong to this PIN.")
                     return reject("This agent copy was not downloaded for this PIN. Download it again.")
             elif not self.settings.allow_unpatched_agents:
-                return reject("Download the agent from the website using your PIN.")
+                return reject("Download the scanner from the website using your code.")
 
             # -- accept ------------------------------------------------------
             sid = os.urandom(protocol.SESSION_ID_LEN)

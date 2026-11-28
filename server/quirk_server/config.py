@@ -30,9 +30,11 @@ class Settings:
     port: int = field(default_factory=lambda: _env_int("PORT", 8080))
     #: Directory for the database, the server key and caches.
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")))
-    #: Base URL players and agents use to reach this server; patched into
-    #: every downloaded agent (e.g. ``https://quirk.example.com``).
-    public_url: str = field(default_factory=lambda: _env("PUBLIC_URL", "http://127.0.0.1:8080"))
+    #: Base URL of the site players open (public page, panel).
+    public_url: str = field(default_factory=lambda: _env("PUBLIC_URL", "https://check.arbuz.lol"))
+    #: Base URL of the API (agents, panel/public JSON, downloads). Defaults to
+    #: ``<public_url>/api``; patched into every downloaded agent.
+    api_url_override: str = field(default_factory=lambda: _env("API_URL", ""))
     #: Release build of the agent (``quirk.exe`` from CI) that is patched per download.
     agent_exe: Path = field(default_factory=lambda: Path(_env("AGENT_EXE", "./dist/quirk.exe")))
     #: A PIN is valid this many minutes after creation...
@@ -55,6 +57,10 @@ class Settings:
     #: Query the Modrinth API for mods that are not in the local hash databases.
     modrinth_enabled: bool = field(default_factory=lambda: _env_bool("MODRINTH", True))
     modrinth_api: str = field(default_factory=lambda: _env("MODRINTH_API", "https://api.modrinth.com/v2"))
+
+    @property
+    def api_url(self) -> str:
+        return (self.api_url_override or self.public_url.rstrip("/") + "/api").rstrip("/")
 
     @property
     def db_path(self) -> Path:
