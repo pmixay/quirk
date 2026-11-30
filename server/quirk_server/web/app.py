@@ -518,7 +518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/panel/pins/{pin}/export")
     def export(pin: str, user: Admin) -> Response:
-        """Full raw dump for debugging (admins only, no UI)."""
+        """Full raw dump: every check's raw data, analysis and events (admins, "Export scan" button)."""
         row = _pin_row(pin)
         data = {"pin": pin_summary(row), "results": {}, "events": []}
         for r in core.db.query("SELECT * FROM results WHERE pin_id = ?", (row["id"],)):

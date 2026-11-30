@@ -59,5 +59,10 @@ TRUSTED_CLIENTS: dict[str, tuple[str, ...]] = {
     "net.digitalingot.": ("\\.feather\\", "\\feather\\"),  # Feather Client
 }
 
+#: Packages of the game itself ("" = the default package, where vanilla's
+#: obfuscated classes live). A class here whose constant pool names a class
+#: defined from memory was patched to call injected code.
+GAME_PREFIXES: tuple[str, ...] = ("net.minecraft.", "com.mojang.", "")
+
 #: Thread the probe itself attaches as.
 PROBE_THREAD = "quirk-probe"

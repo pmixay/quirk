@@ -18,6 +18,11 @@ about evidence, not only databases:
   command line) and the class transformers it registered;
 * **files outside the game folders** - classes loaded from a jar in
   Downloads, Desktop or a temp folder;
+* **hiding and patching** (injected clients that claim to bypass
+  screenshare tools) - hooks on the JVM's JNI / JVMTI function tables, game
+  classes patched to call classes defined from memory, frames of game code
+  that was redefined while running, hidden classes that are not lambdas, and
+  classes whose jar was deleted after loading;
 * every thread's stack, to show which of the above code is running.
 """
 
@@ -82,6 +87,18 @@ def _trusted_client(name: str, *paths: str | None) -> bool:
         if (name + ".").startswith(ns):
             return any(any(f in (p or "").lower().replace("/", "\\") for f in folders) for p in paths)
     return False
+
+
+def _game_class(name: str) -> bool:
+    return any(name.startswith(p) if p else "." not in name for p in js.GAME_PREFIXES)
+
+
+def _hidden_base(name: str) -> str:
+    """``pkg.Name.0x0000000801001000`` (or JDK 8 ``pkg.Name.123``) -> ``pkg.Name``."""
+    return re.sub(r"\.(0x[0-9a-fA-F]+|\d+)$", "", name)
+
+
+_DELETED_RISKY = ("\\temp\\", "\\tmp\\", "\\downloads\\", "\\desktop\\")
 
 
 def _module_key(simple: str) -> str | None:
@@ -278,6 +295,9 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
             rep.add("info", what, f"{label}: {len(tr_rows)} class transformer(s).", "agent")
     rep.table(f"Class transformers, {label}", ["Transformer", "Jar", "Loader", "Retransform"], tr_rows, open=bool(tr_rows))
 
+    # -- hiding and patching ---------------------------------------------------------
+    _hiding(rep, label, r, packages, loader_name, loader_source, source_of, cheat_pkgs, cmdline)
+
     # -- jars outside the game folders --------------------------------------------
     outside = []
     for i, loc in enumerate(sources):
@@ -310,3 +330,78 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
               [[t.get("name"), "yes" if t.get("daemon") else "", " > ".join((t.get("frames") or [])[:4])]
                for t in r.get("threads") or [] if t.get("name") != js.PROBE_THREAD], cap=300)
     rep.table(f"JVM, {label}", ["Property", "Value"], [[k, v[:300]] for k, v in props.items()])
+
+
+def _hiding(rep: StageReport, label: str, r: dict, packages: list[dict], loader_name, loader_source, source_of,
+            cheat_pkgs: list, cmdline: str) -> None:
+    """Evidence of a client that hides inside the game or patches it."""
+    # JNI / JVMTI tables redirected out of the JVM: a cheat hiding from tools
+    ifc = r.get("interfaces") or {}
+    hooks = [h for h in ifc.get("hooks") or [] if isinstance(h, dict)]
+    jvm = ifc.get("jvm_module") or "the JVM"
+    rows = [[(h.get("table") or "").upper(), h.get("function") or f"slot {h.get('index')}", h.get("kind") or "",
+             h.get("target_module") or "memory with no library behind it", hex(int(h.get("target") or 0))] for h in hooks]
+    if hooks:
+        ex = "; ".join(f"{row[0]} {row[1]} to {row[3]}" for row in rows[:6])
+        rep.add("detect", "The JVM's interfaces are hooked inside the game",
+                f"{label}: {len(hooks)} JNI/JVMTI function(s) redirected out of {jvm}: {ex}. "
+                "Injected clients do this to hide their classes from inspection.", "hooks")
+    elif ifc.get("error"):
+        rep.add("info", "JVM interfaces were not checked", f"{label}: {ifc['error']}", "hooks")
+    rep.table(f"JVM interface hooks, {label}", ["Table", "Function", "Kind", "Target", "Address"], rows, open=bool(rows))
+
+    # game classes whose constant pool names a class defined from memory
+    mem_loader: dict[str, int] = {}
+    for pkg in packages:
+        if pkg.get("source") is None and pkg.get("loader"):
+            mem_loader.setdefault(pkg.get("name") or "", pkg.get("loader"))
+    refs = []
+    for h in r.get("hook_refs") or []:
+        tgt = h.get("target") or ""
+        tl = mem_loader.get(tgt.rsplit(".", 1)[0] if "." in tgt else "")
+        if _generated(tgt) or _trusted_client(tgt, loader_source(tl)) or _trusted_client(loader_name(tl), loader_source(tl)):
+            continue  # a legit client calling its own code
+        refs.append([h.get("class") or "", tgt, loader_name(tl) if tl else "?", source_of(h.get("source")) or ""])
+    if refs:
+        ex = "; ".join(f"{a} calls {b}" for a, b, _, _ in refs[:4])
+        rep.add("detect", "Game code was patched to call classes defined from memory",
+                f"{label}: {ex}. {len({row[1] for row in refs})} injected class(es), {len({row[0] for row in refs})} patched game class(es).",
+                "hooks")
+    rep.table(f"Game classes calling classes defined from memory, {label}", ["Game class", "Injected class", "Its loader", "Game class jar"],
+              refs, open=bool(refs))
+
+    # frames of methods whose class was redefined while running
+    cmd_agents = re.findall(r"(-javaagent|-agentpath|-agentlib)[:=]?(\"[^\"]+\"|\S+)", cmdline, re.IGNORECASE)
+    launcher_agents = bool(cmd_agents) and all(launchers.agent_allowed(t, v, {"cmdline": cmdline}) for t, v in cmd_agents)
+    obsolete = [f for f in r.get("obsolete_frames") or [] if isinstance(f, dict) and f.get("thread") != js.PROBE_THREAD]
+    if obsolete:
+        game = [f for f in obsolete if _game_class((f.get("method") or "").rsplit(".", 1)[0])]
+        ex = "; ".join(f"{f.get('method')} in {f.get('thread')}" for f in (game or obsolete)[:4])
+        sev = "detect" if game and not launcher_agents else "warning"
+        rep.add(sev, "Game code was redefined while it was running",
+                f"{label}: {ex}. Only debuggers, Java agents and injected clients redefine loaded classes.", "redefined")
+
+    # hidden classes that are not lambdas or method handles
+    hidden = [c for c in r.get("hidden_classes") or [] if isinstance(c, dict) and not _generated(c.get("name") or "")]
+    if hidden:
+        names = sorted({_hidden_base(c.get("name") or "") for c in hidden})
+        cheat = [n for n in names
+                 if any(_in_package(n.rsplit(".", 1)[0], p, a) for p, _, a in cheat_pkgs) or _module_key(n.rsplit(".", 1)[-1])]
+        rep.add("detect" if cheat else "warning", "Hidden classes that are not lambdas",
+                f"{label}: {', '.join((cheat or names)[:6])}{' and more' if len(names) > 6 else ''}. "
+                "Hidden classes cannot be found by name; clients that hide from inspection define their code this way.",
+                "hidden_classes")
+    rep.table(f"Hidden classes, {label}", ["Class", "Loader"],
+              [[c.get("name"), loader_name(c.get("loader"))] for c in hidden], cap=200)
+
+    # jars deleted after their classes were loaded
+    for i in r.get("missing_sources") or []:
+        path = source_of(i)
+        if not path or launchers.is_transient_launcher_file(path):
+            continue
+        low = path.lower()
+        cheat = any(h.severity == "detect" for h in match_exec_name(path.rsplit("\\", 1)[-1]))
+        sev = "detect" if cheat or any(t in low for t in _DELETED_RISKY) else "warning"
+        rep.add(sev, "Game classes loaded from a jar that was deleted",
+                f"{label}: {path} no longer exists but its classes are still loaded. Self-cleaning injectors delete their jar after loading it.",
+                "deleted_jar")

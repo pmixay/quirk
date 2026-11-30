@@ -45,7 +45,15 @@ def test_real_probe_report_of_an_injected_client(ctx):
     assert "Running in thread(s): cheat-thread" in f.detail
     # the agent is on the launch command here: context, not a flag
     assert "Java agent on the launch command" in by_level(rep, "info")
-    assert not by_level(rep, "warning")
+    # the fixture also patches a stand-in game class, redefines a running
+    # class, defines a hidden class and deletes a jar after loading it
+    assert "Game code was patched to call classes defined from memory" in detects
+    hook = next(f for f in rep.findings if f.title.startswith("Game code was patched"))
+    assert "quirktest.game.Hooked calls net.ccbluex.liquidbounce.features.module.modules.combat.KillAura" in hook.detail
+    # Looper is not a game class (net.minecraft / com.mojang / default package): a warning
+    assert set(by_level(rep, "warning")) == {"Game code was redefined while it was running", "Hidden classes that are not lambdas",
+                                             "Game classes loaded from a jar that was deleted"}
+    assert "The JVM's interfaces are hooked inside the game" not in detects  # a clean JVM
 
 
 def report(**over) -> dict:
@@ -165,3 +173,89 @@ def test_source_paths():
     assert jvm.source_path("file:/C:/Users/a%20b/x.jar") == "C:\\Users\\a b\\x.jar"
     assert jvm.source_path("jar:file:/C:/m/a.jar!/") == "C:\\m\\a.jar"
     assert jvm.source_path("union:/C:/mods/a.jar%23123!/") == "union:/C:/mods/a.jar%23123!/"
+
+
+# -- hiding and patching ---------------------------------------------------------
+
+
+def test_interface_hooks_are_detected(ctx):
+    r = report(interfaces={"checked": True, "jvm_module": "jvm.dll", "hooks": [
+        {"table": "jvmti", "index": 77, "function": "GetLoadedClasses", "kind": "inline", "target": 0x1F0000, "target_module": None},
+        {"table": "jni", "index": 6, "function": "FindClass", "kind": "table", "target": 0x7FF0, "target_module": "hook.dll"}]})
+    rep = run(ctx, r)
+    assert by_level(rep, "detect") == ["The JVM's interfaces are hooked inside the game"]
+    d = rep.findings[0].detail
+    assert "JVMTI GetLoadedClasses to memory with no library behind it" in d and "JNI FindClass to hook.dll" in d
+    assert not by_level(run(ctx, report(interfaces={"checked": True, "jvm_module": "jvm.dll", "hooks": []})), "detect")
+
+
+def test_game_class_calling_memory_class(ctx):
+    r = report()
+    r["loaders"].append({"id": 2, "class_name": "a.b.C", "classes": 3})
+    r["packages"].append({"name": "x.y", "loader": 2, "source": None, "classes": ["Hooks"]})
+    r["hook_refs"] = [{"class": "net.minecraft.client.MinecraftClient", "loader": 1, "source": 0, "target": "x.y.Hooks"}]
+    rep = run(ctx, r)
+    assert "Game code was patched to call classes defined from memory" in by_level(rep, "detect")
+
+
+def test_trusted_client_calling_its_own_memory_classes_is_quiet(ctx):
+    r = report()
+    r["sources"].append("file:/C:/Users/steve/.lunarclient/offline/multiver/genesis-0.1.0-SNAPSHOT-all.jar")
+    r["loaders"].append({"id": 2, "class_name": "com.moonsworth.lunar.genesis.Loader", "classes": 3, "source": 1})
+    r["packages"].append({"name": "com.moonsworth.lunar.client.event", "loader": 2, "source": None, "classes": ["Bus"]})
+    r["hook_refs"] = [{"class": "net.minecraft.client.MinecraftClient", "loader": 1, "source": 0, "target": "com.moonsworth.lunar.client.event.Bus"}]
+    rep = run(ctx, r)
+    assert "Game code was patched to call classes defined from memory" not in by_level(rep, "detect")
+    # the same names from a loader outside Lunar's folder are not trusted
+    r["sources"][1] = "file:/C:/Users/steve/AppData/Local/Temp/x.jar"
+    assert "Game code was patched to call classes defined from memory" in by_level(run(ctx, r), "detect")
+
+
+def test_redefined_game_code(ctx):
+    r = report(obsolete_frames=[{"thread": "Render thread", "method": "net.minecraft.client.MinecraftClient.tick"}])
+    assert "Game code was redefined while it was running" in by_level(run(ctx, r), "detect")
+    # obfuscated vanilla (default package) counts as game code
+    r = report(obsolete_frames=[{"thread": "Client thread", "method": "ave.s"}])
+    assert "Game code was redefined while it was running" in by_level(run(ctx, r), "detect")
+    # a library class: a warning
+    r = report(obsolete_frames=[{"thread": "Worker", "method": "com.example.lib.Pool.run"}])
+    assert by_level(run(ctx, r), "warning") == ["Game code was redefined while it was running"]
+
+
+def test_hidden_classes(ctx):
+    r = report(hidden_classes=[{"name": "a.b.Secret.0x0000000801001000", "loader": 1},
+                               {"name": "net.foo.Bar$$Lambda.0x0000000801002000", "loader": 1}])
+    rep = run(ctx, r)
+    assert by_level(rep, "warning") == ["Hidden classes that are not lambdas"]
+    assert "a.b.Secret" in rep.findings[0].detail and "Lambda" not in rep.findings[0].detail
+    r = report(hidden_classes=[{"name": "x.y.KillAura.0x0000000801001000", "loader": 1},
+                               {"name": "x.y.Reach.0x0000000801001100", "loader": 1},
+                               {"name": "x.y.Velocity.0x0000000801001200", "loader": 1}])
+    assert "Hidden classes that are not lambdas" in by_level(run(ctx, r), "detect")
+
+
+def test_deleted_jar(ctx):
+    r = report()
+    r["sources"].append("file:/C:/Users/steve/AppData/Local/Temp/a8f3.jar")
+    r["sources"].append("file:/C:/Users/steve/AppData/Roaming/.minecraft/mods/old-mod.jar")
+    r["sources"].append("file:/C:/Users/steve/AppData/Local/Temp/.tmpa1b2c3/theseus.jar")
+    r["missing_sources"] = [1, 2, 3]
+    rep = run(ctx, r)
+    found = [(f.severity, f.detail.split(": ", 1)[1].split(" no longer")[0]) for f in rep.findings if f.title == "Game classes loaded from a jar that was deleted"]
+    assert ("detect", "C:\\Users\\steve\\AppData\\Local\\Temp\\a8f3.jar") in found
+    assert ("warning", "C:\\Users\\steve\\AppData\\Roaming\\.minecraft\\mods\\old-mod.jar") in found
+    assert len(found) == 2, found  # Modrinth's per-launch theseus.jar is the launcher's own
+
+
+def test_probe_request_carries_the_new_options(ctx):
+    from quirk_server import plan
+    from quirk_server.jvm_signatures import GAME_PREFIXES
+
+    ctx.db.execute("UPDATE results SET raw = ? WHERE kind = 'processes'", (pack_raw({"processes": [
+        {"pid": 777, "name": "javaw.exe", "path": "C:\\Java\\bin\\javaw.exe", "cmdline": "javaw.exe net.minecraft.client.main.Main --version 1.21"}]}),))
+    spec = plan._jvm_probe(AnalysisContext(ctx.db, Settings(), ctx.pin_id))
+    req = spec["request"]
+    assert req["check_interfaces"] and req["find_hook_refs"] and req["game_prefixes"] == list(GAME_PREFIXES)
+    assert "$$Lambda" in req["generated_markers"]
+    mem = plan._memory(AnalysisContext(ctx.db, Settings(), ctx.pin_id))
+    assert mem["skip_signature_pids"] == []  # the heap of the game is searched too

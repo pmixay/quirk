@@ -18,6 +18,7 @@
 
 pub mod collect;
 pub mod ffi;
+pub mod integrity;
 
 pub use collect::{collect, PROBE_VERSION};
 
