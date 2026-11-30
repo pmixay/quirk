@@ -9,23 +9,24 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-// Same tokens as the web panel (server/quirk_server/web/static/style.css).
-pub const BG: COLORREF = rgb(0x08, 0x10, 0x13);
-pub const CARD: COLORREF = rgb(0x0f, 0x1c, 0x21);
-pub const CARD2: COLORREF = rgb(0x14, 0x2a, 0x31);
-pub const FIELD: COLORREF = rgb(0x0a, 0x15, 0x19);
-pub const BORDER: COLORREF = rgb(0x1c, 0x34, 0x3c);
-pub const BORDER2: COLORREF = rgb(0x28, 0x50, 0x59);
-pub const TEXT: COLORREF = rgb(0xef, 0xfb, 0xfb);
-pub const TEXT2: COLORREF = rgb(0xc9, 0xe3, 0xe5);
-pub const AQUA: COLORREF = rgb(0x34, 0xe6, 0xd4);
-pub const AQUA2: COLORREF = rgb(0x12, 0xb9, 0xcc);
-pub const ON_AQUA: COLORREF = rgb(0x04, 0x20, 0x1f);
+// Same tokens as the web panel (server/quirk_server/web/static/style.css):
+// flat dark green with one green accent, no gradients.
+pub const BG: COLORREF = rgb(0x0a, 0x12, 0x0d);
+pub const CARD: COLORREF = rgb(0x11, 0x1c, 0x15);
+pub const CARD2: COLORREF = rgb(0x16, 0x24, 0x1b);
+pub const FIELD: COLORREF = rgb(0x0c, 0x15, 0x0f);
+pub const BORDER: COLORREF = rgb(0x1f, 0x33, 0x26);
+pub const BORDER2: COLORREF = rgb(0x2c, 0x48, 0x35);
+pub const TEXT: COLORREF = rgb(0xed, 0xf5, 0xef);
+pub const TEXT2: COLORREF = rgb(0xc8, 0xda, 0xcd);
+pub const ACCENT: COLORREF = rgb(0x4c, 0xc2, 0x7a);
+pub const ACCENT2: COLORREF = rgb(0x3a, 0xa8, 0x65);
+pub const ON_ACCENT: COLORREF = rgb(0x04, 0x14, 0x0a);
 pub const RED: COLORREF = rgb(0xe8, 0x43, 0x4f);
 pub const RED_TEXT: COLORREF = rgb(0xff, 0x6b, 0x74);
 pub const AMBER: COLORREF = rgb(0xd6, 0x8a, 0x0e);
 pub const AMBER_TEXT: COLORREF = rgb(0xff, 0xcb, 0x5c);
-pub const GREEN: COLORREF = rgb(0x45, 0xe3, 0xa0);
+pub const GREEN: COLORREF = rgb(0x6f, 0xd7, 0x96);
 pub const WHITE: COLORREF = rgb(0xff, 0xff, 0xff);
 
 /// Scales a 96-DPI design value to the window's DPI.
@@ -197,30 +198,8 @@ pub const LINE_RIGHT: u32 = LINE | gdi::DT_RIGHT;
 pub const LINE_CENTER: u32 = LINE | gdi::DT_CENTER;
 pub const WRAP: u32 = gdi::DT_WORDBREAK;
 
-fn channel(c: COLORREF, shift: u32) -> u16 {
-    (((c >> shift) & 0xff) as u16) << 8
-}
-
-/// Rounded rectangle filled with a left-to-right gradient (the web's aqua
-/// buttons and bar fill).
-///
-/// # Safety
-/// `hdc` must be a valid device context.
-pub unsafe fn gradient_round_rect(hdc: gdi::HDC, r: &RECT, radius: i32, from: COLORREF, to: COLORREF) {
-    let rgn = gdi::CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
-    gdi::SelectClipRgn(hdc, rgn);
-    let v = [
-        gdi::TRIVERTEX { x: r.left, y: r.top, Red: channel(from, 0), Green: channel(from, 8), Blue: channel(from, 16), Alpha: 0 },
-        gdi::TRIVERTEX { x: r.right, y: r.bottom, Red: channel(to, 0), Green: channel(to, 8), Blue: channel(to, 16), Alpha: 0 },
-    ];
-    let mesh = gdi::GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
-    gdi::GradientFill(hdc, v.as_ptr(), 2, &mesh as *const _ as *const _, 1, gdi::GRADIENT_FILL_RECT_H);
-    gdi::SelectClipRgn(hdc, std::ptr::null_mut());
-    gdi::DeleteObject(rgn as gdi::HGDIOBJ);
-}
-
-/// Thick rounded progress bar: field-coloured track with a border, aqua
-/// gradient fill (or `muted` grey fill while stopping).
+/// Thick rounded progress bar: field-coloured track with a border, solid
+/// accent fill (or a muted fill while stopping).
 ///
 /// # Safety
 /// `hdc` must be a valid device context.
@@ -234,7 +213,7 @@ pub unsafe fn progress_bar(hdc: gdi::HDC, r: &RECT, pct: u8, muted: bool) {
         if muted {
             round_rect(hdc, &f, h / 2, BORDER2, None);
         } else {
-            gradient_round_rect(hdc, &f, h / 2, AQUA2, AQUA);
+            round_rect(hdc, &f, h / 2, ACCENT, None);
         }
     }
 }
@@ -299,8 +278,8 @@ pub unsafe fn status_icon(hdc: gdi::HDC, cx: i32, cy: i32, d: i32, kind: IconKin
     let (bg, fg) = match kind {
         IconKind::Error => (RED, WHITE),
         IconKind::Warning => (AMBER, WHITE),
-        IconKind::Info => (AQUA, ON_AQUA),
-        IconKind::Success => (GREEN, ON_AQUA),
+        IconKind::Info => (ACCENT, ON_ACCENT),
+        IconKind::Success => (GREEN, ON_ACCENT),
     };
     let r = d / 2;
     let brush = gdi::CreateSolidBrush(bg);

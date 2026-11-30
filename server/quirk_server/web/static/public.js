@@ -74,5 +74,14 @@
         }
     });
 
+    // A download link from the moderator (/?code=ABC123) fills the code and
+    // starts the download; the code is then removed from the address bar so a
+    // reload does not download again.
+    const fromLink = (new URLSearchParams(location.search).get("code") || "").toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 6);
+    if (fromLink) {
+        history.replaceState(null, "", location.pathname);
+        input.value = fromLink;
+        if (fromLink.length === 6) form.requestSubmit();
+    }
     input.focus();
 })();

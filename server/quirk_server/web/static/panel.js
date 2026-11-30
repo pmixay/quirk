@@ -12,6 +12,7 @@
         refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
         ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
         copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+        link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
         check: '<polyline points="20 6 9 17 4 12"/>',
         plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
         search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
@@ -107,7 +108,7 @@
     }
 
     const STATUS_CLASS = {
-        created: "b-neutral", downloaded: "b-aqua", in_progress: "b-aqua b-live", finished: "b-green",
+        created: "b-neutral", downloaded: "b-accent", in_progress: "b-accent b-live", finished: "b-green",
         lost: "b-amber", failed: "b-red", expired: "b-neutral", revoked: "b-neutral",
     };
     const VERDICT_CLASS = { cheater: "b-red", suspicious: "b-amber", clean: "b-green" };
@@ -161,10 +162,13 @@
             createBtn.disabled = true;
             try {
                 const r = await api("POST", "/api/panel/pins", {});
-                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); }, "tip-left");
+                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); });
+                // Opens the download page with the code filled in; the download starts right away.
+                const url = (S.me.public_url || location.origin).replace(/\/+$/, "") + "/?code=" + encodeURIComponent(r.pin);
+                const linkBtn = iconBtn("link", "Copy download link", function () { copyWith(linkBtn, url, "Link"); }, "tip-left");
                 result.replaceChildren(h("div", { class: "new-pin" },
                     h("a", { class: "pin", href: "#/pin/" + r.pin, "data-tip": "Open check", text: r.pin }),
-                    h("div", { class: "acts" }, pinBtn)));
+                    h("div", { class: "acts" }, pinBtn, linkBtn)));
                 loadList();
             } catch (e) { toast(e.message); }
             createBtn.disabled = false;
@@ -373,7 +377,7 @@
         return h("div", { class: "card minw0" }, tabs, body);
     }
 
-    const STATE_BADGE = { pending: ["b-neutral", "Waiting"], running: ["b-aqua b-live", "Running"], analyzing: ["b-aqua", "Analyzing"], error: ["b-red", "Error"] };
+    const STATE_BADGE = { pending: ["b-neutral", "Waiting"], running: ["b-accent b-live", "Running"], analyzing: ["b-accent", "Analyzing"], error: ["b-red", "Error"] };
 
     function detailsView(d) {
         return h("div", null, d.stages.map(function (s) {
@@ -699,7 +703,7 @@
             S.mods.cards = S.mods.cards.filter(function (x) { return x !== c; }); drawCards();
         }, "ghost tip-left");
         if (c.state !== "done") {
-            const badge = c.state === "uploading" ? h("span", { class: "badge b-aqua b-live", text: "Analyzing" }) : h("span", { class: "badge b-red", text: "Failed" });
+            const badge = c.state === "uploading" ? h("span", { class: "badge b-accent b-live", text: "Analyzing" }) : h("span", { class: "badge b-red", text: "Failed" });
             return h("div", { class: "card mod-card", id: "mod-" + c.id },
                 h("div", { class: "mod-head" },
                     h("div", { class: "mod-title minw0" }, h("span", { class: "mod-ico" }, icon("file")), h("span", { class: "mod-name", text: c.name }), badge),

@@ -199,7 +199,7 @@ cap (50 MiB, never trusting `Content-Length`); only zip content is accepted (415
 minute and 120 per hour per moderator (429); at most two analyses run at once (others wait up to 120 s,
 then 503). File names are reduced to a printable base name.
 
-The page follows the panel's design: aqua design system, Benzin headings, Montserrat text, icon buttons
+The page follows the panel's design: flat dark-green design system, Benzin headings, Montserrat text, icon buttons
 with hover tooltips, white count circles, no inline styles or scripts (strict CSP; DOM built with `h()`,
 classes in `style.css`).
 

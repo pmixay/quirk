@@ -1244,7 +1244,7 @@ unsafe fn draw_message(hdc: gdi::HDC, dpi: u32, f: &Fonts, p: &Problem) {
 }
 
 /// Scan progress like the web panel's progress card: big stage name and
-/// percent, a thick gradient bar, and a separate ETA box.
+/// percent, a thick bar, and a separate ETA box.
 unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     let rr = |l, t, r, b| rect(l, t, r, b, dpi);
     // Overall progress (steps weighted by expected duration) when the server
@@ -1258,7 +1258,7 @@ unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     };
     text(hdc, stage, &rr(44, 96, 404, 140), f.stage, TEXT, LINE);
     if v.phase == Phase::Scanning {
-        text(hdc, &format!("{pct}%"), &rr(404, 94, 516, 142), f.big, AQUA, LINE_RIGHT);
+        text(hdc, &format!("{pct}%"), &rr(404, 94, 516, 142), f.big, ACCENT, LINE_RIGHT);
         let step = match (v.step, v.total) {
             (s, t) if t > 0 => format!("Step {} of {t}", s.clamp(1, t)),
             (s, _) if s > 0 => format!("Step {s}"),
@@ -1288,7 +1288,7 @@ unsafe fn draw_progress(hdc: gdi::HDC, dpi: u32, f: &Fonts, v: &View) {
     text(hdc, &progress::format_eta(eta), &digits, f.eta, TEXT, LINE_CENTER);
 }
 
-/// Web-style buttons: aqua gradient with dark text for the main action,
+/// Web-style buttons: solid accent with dark text for the main action,
 /// dark with a border for the secondary one; white ring for keyboard focus.
 unsafe fn draw_button(d: &DRAWITEMSTRUCT) {
     let r = res();
@@ -1302,19 +1302,15 @@ unsafe fn draw_button(d: &DRAWITEMSTRUCT) {
     fill(d.hDC, &rc, CARD);
     let inner = if focused {
         let ring = sc(2, r.dpi).max(2);
-        round_rect(d.hDC, &rc, radius, if primary { TEXT } else { AQUA }, None);
+        round_rect(d.hDC, &rc, radius, if primary { TEXT } else { ACCENT }, None);
         RECT { left: rc.left + ring, top: rc.top + ring, right: rc.right - ring, bottom: rc.bottom - ring }
     } else {
         rc
     };
     let inner_radius = radius - (inner.left - rc.left);
     let fg = if primary {
-        if pressed {
-            round_rect(d.hDC, &inner, inner_radius, AQUA2, None);
-        } else {
-            gradient_round_rect(d.hDC, &inner, inner_radius, AQUA, AQUA2);
-        }
-        ON_AQUA
+        round_rect(d.hDC, &inner, inner_radius, if pressed { ACCENT2 } else { ACCENT }, None);
+        ON_ACCENT
     } else {
         round_rect(d.hDC, &inner, inner_radius, if pressed { BORDER } else { CARD2 }, Some(BORDER2));
         TEXT
