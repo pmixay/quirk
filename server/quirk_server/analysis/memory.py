@@ -235,10 +235,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 generic_rows.append([label, *row])
                 continue
             sig_rows.append(row)
-            rep.add(severity, f"{s.client} signature in {label}",
-                    f"'{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}. Context: {sample}",
-                    "signature")
-        rep.table(f"Signature hits, {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True)
+            # exact evidence of a client: Client identification reports it (admins see the signature)
+            rep.evidence_for(s.client, f"{label}: '{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}. "
+                                       f"Context: {sample}", severity)
+        rep.table(f"Signature hits, {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True,
+                  private=True)
 
         # -- loaded / unloaded modules ----------------------------------------
         mod_rows = []
@@ -320,7 +321,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     rep.stat("Signature hits", total_hits)
     rep.table("Generic / low-confidence strings (context only)",
-              ["Process", "Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], generic_rows)
+              ["Process", "Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], generic_rows, private=True)
     if not procs:
         rep.add("info", "No Java process was running during the scan")
     return rep

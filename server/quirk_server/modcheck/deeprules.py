@@ -18,7 +18,7 @@ import hashlib
 from . import rules
 
 #: Bump for behaviour changes in :mod:`.deep` the tables do not capture.
-DEEP_REVISION = 2
+DEEP_REVISION = 3
 
 INFO, WARNING, DETECT = rules.INFO, rules.WARNING, rules.DETECT
 

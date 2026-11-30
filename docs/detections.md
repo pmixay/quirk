@@ -32,6 +32,29 @@ probe, mods).
 
 Sources: the old checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
 
+## Client identification
+
+Checks stay generic: "Classes defined from memory by a hidden class loader", "File wiped and deleted after Java ran
+it" and the like never name a client. When a check also sees **exact evidence of one specific client**, it records it
+privately, and this section turns all of a scan's evidence into one finding per client, shown first on the check page:
+
+| Check | Level |
+|---|---|
+| "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders, its servers in the DNS cache); older than 7 days: inactive threat | detect |
+| The same with only plain-text mentions (a client name in memory outside code, its bare website in the DNS cache) | warning |
+
+Moderators see the client and where the evidence was found (game internals, memory, mods, files...). The evidence
+itself, the signature tables and the matched text of signature findings are sent to **admins only**, so what the
+scanner looks for does not leak. Sources of evidence today:
+- memory signatures (heap, and constant pools inside the game);
+- cheat packages loaded in the game;
+- Doomsday's loader classes, and its obfuscator's fingerprint (a hidden class loader whose 200+ unprintable class
+  names share one build marker before their last 1 or 2 characters);
+- client folders (Doomsday's `doomsday` download cache);
+- cheat jars in the mods scan, and package, signature and website findings of uploaded jars;
+- strings a jar builds one character at a time to keep them out of the constant pool;
+- cheat servers in the DNS cache.
+
 ## Agent integrity (server-side tamper checks)
 
 Agents not running as administrator are refused at the handshake.
@@ -63,8 +86,8 @@ root-partition CPUID privileges and is never flagged.
 | Check | Level |
 |---|---|
 | PC restarted in the window | warning |
-| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache | detect |
-| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache | warning |
+| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache (also client evidence) | detect |
+| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache (also client evidence, at warning level) | warning |
 | Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable; the DNS cache as a table | info |
 
 ## Processes
@@ -90,8 +113,8 @@ strings at runtime, so only the heap and native memory hold them, while the prob
 
 | Check | Level |
 |---|---|
-| Cheat client code loaded (a known cheat package, wherever it came from, including Freecam and Baritone) | detect |
-| Memory signature in the constant pool of a loaded class (class references and the cheat's own classes: detect; string literals: the signature's level) | detect / warning |
+| Cheat client code loaded (a known cheat package, wherever it came from, including Freecam and Baritone): client evidence | client identification |
+| Memory signature in the constant pool of a loaded class (class references and the cheat's own classes: detect; string literals: the signature's level): client evidence | client identification |
 | Several classes named like cheat modules (KillAura, TriggerBot, AutoClicker...) in one package | detect |
 | Class transformer of a Java agent with no jar behind it or a cheat-named jar | detect |
 | JNI / JVMTI / JavaVM function table entries pointing out of the JVM library, or entry points patched with a jump out of it (a client hiding its classes from inspection; HotSpot's own fast `Get<Type>Field` stubs in its code cache are not hooks) | detect |
@@ -101,7 +124,7 @@ strings at runtime, so only the heap and native memory hold them, while the prob
 | Classes loaded from a jar that was deleted afterwards (in Temp, Downloads, Desktop, or cheat-named: detect; elsewhere, e.g. a mod deleted while the game ran: warning; launchers' per-launch files excepted) | warning |
 | Classes defined from memory by a class loader that is itself a hidden class (Doomsday) | detect |
 | Classes defined from memory with names no compiler produces (control, private-use or unassigned characters, spaces, mixed scripts in one name), 5 or more | detect |
-| Doomsday loader classes (single-letter classes directly in package `net.java`; `net.java.games.input` and other subpackages are real libraries) | detect |
+| Doomsday's loader classes (single-letter classes directly in package `net.java`; its subpackages are real libraries), Doomsday's obfuscator fingerprint: client evidence | client identification |
 | Classes defined from memory (no jar) by a non-standard class loader (a trusted client's own loader from its install folder generating `Name$Anonymous$<32 hex>` classes, as Lunar does, excepted; anything else in that loader is still reported) | warning |
 | A reserved JNI / JVMTI slot holds a pointer (nothing calls it, so not a hook) | info |
 | Java agent attached while the game was running (no `-javaagent` on its command line) | warning |
@@ -121,8 +144,8 @@ searched at all; their classes are judged from inside the game instead. Large co
 
 | Check | Level |
 |---|---|
-| Cheat package/class/domain identifiers and published obfuscated strings (LiquidBounce, Meteor, Wurst, Vape, Doomsday, Troxill, inject hitboxes, …) | detect |
-| Client names in plain text (chat/MOTD possible) | warning (detect in code context) |
+| Cheat package/class/domain identifiers and published obfuscated strings (LiquidBounce, Meteor, Wurst, Vape, Doomsday, Troxill, inject hitboxes, …): client evidence, signature tables admins only | client identification (detect) |
+| Client names in plain text (chat/MOTD possible): client evidence | client identification (warning; detect in code context) |
 | Generic feature words (killaura, clickgui, …) | table only (context) |
 | Manually mapped PE image in private executable memory | detect |
 | Image mapped but hidden from the module list (user folder → detect) | warning |
@@ -194,7 +217,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Check | Level |
 |---|---|
 | Cheat package path or brand anywhere in an uploaded jar (all entries, nested jars); memory signature in a class name or class reference; cheat-client website/auth host in the code; native code with cheat strings or that attaches to the JVM and names Minecraft classes | detect |
-| Doomsday loader: classes or data directly in `net/java/` (also in the mods-folder scan); an encrypted class payload (extensionless entries of 64 KiB or more that look random, decrypted by the jar's own `defineClass` code) behind entry points of 4 or more loaders at once (Fabric, Forge, old Forge, ModLoader, LabyMod addon, Java agent, `java -jar`) | detect |
+| "Cheat client loader classes": classes or data directly in a package folder only a cheat loader uses (`net/java/`, also in the mods-folder scan; client evidence for Doomsday); "Cheat client signature in the code", also in strings the code builds one character at a time (the pattern and matched text are for admins); an encrypted class payload (extensionless entries of 64 KiB or more that look random, decrypted by the jar's own `defineClass` code) behind entry points of 4 or more loaders at once (Fabric, Forge, old Forge, ModLoader, LabyMod addon, Java agent, `java -jar`) | detect |
 | Encrypted class payload with fewer entry points | warning |
 | Native code naming Minecraft classes; loads code from the internet; 4+ cheat-module names as strings; Discord webhook; Java agent targeting the game; heavy obfuscation or a cheat-favoured obfuscator; encrypted class entries; overlapping entries, zip bomb, zip quine; mod file changed during the check; uploaded bytes do not match the mod scan; unrequested upload | warning |
 | Commercial obfuscator; short class names; knockback-packet mixin; Windows natives; agent entry point; defineClass in own code; Minecraft code/reflection without metadata; unusual zip structure; analysis stopped early; mod file removed during the check | info |
@@ -282,7 +305,7 @@ The "Java agent in a launcher profile" check also reads Prism `instance.cfg`, Cu
 ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` and Microsoft Store profiles.
 
 | Impact client libraries in the game folder | detect |
-| `doomsday` folder (Doomsday loader's download cache) in the game folder, the game's working directory or the folder of a jar Java started | detect |
+| `doomsday` folder (Doomsday loader's download cache) in the game folder, the game's working directory or the folder of a jar Java started: client evidence | client identification |
 | Baritone libraries (`libraries/cabaletta`) in the game folder | detect |
 | X-Ray libraries; `baritone` settings folder in the game directory (Baritone ran at some point) | warning |
 

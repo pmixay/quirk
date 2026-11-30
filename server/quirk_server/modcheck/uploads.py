@@ -43,7 +43,7 @@ from ..db import Database
 from ..report import StageReport
 from . import deeprules
 from .cache import FOUND, NEGATIVE_TTL, ModCache, content_key
-from .deep import TABLES, DeepResult, analyze_bytes, hashes
+from .deep import PRIVATE_TABLES, TABLES, DeepResult, analyze_bytes, hashes, public_detail
 from .zipsafe import is_zip
 
 if TYPE_CHECKING:
@@ -593,7 +593,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             # the mods stage already reports the same content rules for this file
             if f.family == "policy" or (f.family in ("rules", "names") and c.mods_verdict == "suspicious" and f.level != "detect"):
                 continue
-            rep.add(f.level, f.title, f"{label}: {f.detail}", f.family)
+            if f.family == "signature":
+                pub = rep.add(f.level, f.title, f"{label}: {public_detail(f)}", f.family)
+                pub.private_detail = f"{label}: {f.detail}"
+            else:
+                rep.add(f.level, f.title, f"{label}: {f.detail}", f.family)
+            if f.client and f.level in ("warning", "detect"):
+                rep.evidence_for(f.client, f"uploaded {label}: {f.title}: {f.detail}", f.level)
             shown += 1
         analysed.append([c.name, c.paths[0], _human(c.size), deep.verdict, "this check" if now else "earlier",
                          shown, rec.sha256])
@@ -631,7 +637,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     for title in TABLES:
         rows = merged_tables.get(title)
         if rows:
-            rep.table(title, ["Jar", *TABLES[title]], rows)
+            rep.table(title, ["Jar", *TABLES[title]], rows, private=title in PRIVATE_TABLES)
     if skipped:
         rep.table("Not needed (identified by hash)", ["Reason", "Jars"], [[k, v] for k, v in skipped.most_common()])
     return rep

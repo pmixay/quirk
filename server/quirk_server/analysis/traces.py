@@ -70,6 +70,12 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 label, sev = marker[1]
                 rep.add(sev, f"{label} present in the game folder", path, "game_libs")
             continue
+        client = next((c for f, c in sig.CLIENT_FOLDERS.items() if low.endswith("\\" + f)), None)
+        if client:
+            if e.get("exists"):
+                rep.evidence_for(client, f"its folder {path} exists ({'folder' if e.get('is_dir') else 'file'}, "
+                                         f"modified {fmt_ts(e.get('modified_unix'))} UTC)")
+            continue
         if low.endswith("\\baritone"):
             if e.get("exists"):
                 rep.add("warning", "Baritone folder present in the game directory",

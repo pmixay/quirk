@@ -118,8 +118,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 many = len(random_jars) >= 2
                 rep.add("detect" if many else "warning",
                         "Random-named jars run with Java from a download folder" if many else "Random-named jar run with Java from a download folder",
-                        f"{', '.join(random_jars[:8])} (via {fname}, last run {fmt_ts(last)} UTC). Doomsday's loader is downloaded "
-                        "under a random name like these, run with Java, then deleted.", "java", many and old)
+                        f"{', '.join(random_jars[:8])} (via {fname}, last run {fmt_ts(last)} UTC). Cheat loaders are handed out "
+                        "under random names like these, run with Java, then deleted.", "java", many and old)
             for ref in f.get("references") or []:
                 path = vols.normalize(ref)
                 low = path.lower()

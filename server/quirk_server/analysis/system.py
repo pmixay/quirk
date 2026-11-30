@@ -33,12 +33,12 @@ def _dns_cache(rep: StageReport, raw: dict) -> None:
         site_only = all(n.rstrip(".") in (domain, "www." + domain) for n in names)
         if site_only:
             rep.add("warning", "Cheat client website in the DNS cache",
-                    f"{sig.CHEAT_DOMAINS[domain]} site {domain} was resolved on this PC recently (Windows keeps DNS answers "
-                    "for up to a day). A browser visit resolves it too.", "dns")
+                    f"{domain} was resolved on this PC recently (Windows keeps DNS answers for up to a day). "
+                    "A browser visit resolves it too.", "dns")
         else:
             rep.add("detect", "Cheat client server in the DNS cache",
-                    f"{sig.CHEAT_DOMAINS[domain]} domain {domain}: {', '.join(sorted(names))} was resolved on this PC "
-                    "recently (Windows keeps DNS answers for up to a day).", "dns")
+                    f"{', '.join(sorted(names))} resolved on this PC recently (Windows keeps DNS answers for up to a day).", "dns")
+        rep.evidence_for(sig.CHEAT_DOMAINS[domain], f"DNS cache: {', '.join(sorted(names))}", "warning" if site_only else "detect")
     ordered = sorted(rows.values(), key=lambda r: (r[2] == "", r[0].lower(), r[1]))
     rep.table("DNS cache", ["Name", "Type", "Note"], ordered, cap=4096, open=bool(hits))
 

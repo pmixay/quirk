@@ -74,6 +74,9 @@ class Finding:
     #: An old trace (more than 7 days before the check, or time unknown): still
     #: listed with the detects, marked inactive, and scored like a warning.
     inactive: bool = False
+    #: Exact evidence (signature patterns, matched strings): shown to admins
+    #: only, so moderators cannot leak what the scanner looks for.
+    private_detail: str = ""
 
     def __post_init__(self) -> None:
         s = normalize_severity(self.severity)
@@ -92,6 +95,23 @@ class Table:
     note: str = ""
     #: Rendered expanded instead of collapsed.
     open: bool = False
+    #: Holds signatures or matched strings: admins only.
+    private: bool = False
+
+
+@dataclass(slots=True)
+class Evidence:
+    """Exact evidence that a specific cheat client is (or was) on the PC. It is
+    not a finding by itself: the "Client identification" report turns all of a
+    client's evidence into one "<Client> client" finding, and the evidence
+    text is shown to admins only."""
+
+    client: str
+    proof: str
+    #: ``detect`` (exact: code, signatures in code, the client's own files) or
+    #: ``warning`` (a plain-text mention that could have another source).
+    level: str = "detect"
+    inactive: bool = False
 
 
 @dataclass(slots=True)
@@ -103,6 +123,7 @@ class StageReport:
     tables: list[Table] = field(default_factory=list)
     #: Set when the stage could not run fully (error text for the moderator).
     error: str | None = None
+    evidence: list[Evidence] = field(default_factory=list)
 
     # -- builders ---------------------------------------------------------
 
@@ -110,6 +131,10 @@ class StageReport:
         f = Finding(severity, title, detail, category, bool(inactive))
         self.findings.append(f)
         return f
+
+    def evidence_for(self, client: str, proof: str, level: str = "detect", inactive: bool = False) -> None:
+        """Private evidence of a specific client (see :class:`Evidence`)."""
+        self.evidence.append(Evidence(client, proof, normalize_severity(level) or "detect", bool(inactive)))
 
     def stat(self, label: str, value: Any) -> None:
         self.summary.append((label, value))
@@ -123,12 +148,14 @@ class StageReport:
         cap: int = DEFAULT_TABLE_CAP,
         note: str = "",
         open: bool = False,
+        private: bool = False,
     ) -> Table | None:
-        """Adds a table (skipped when empty), keeping at most ``cap`` rows."""
+        """Adds a table (skipped when empty), keeping at most ``cap`` rows.
+        ``private``: it holds signatures or matched strings (admins only)."""
         if not rows:
             return None
         total = len(rows) if len(rows) > cap else None
-        t = Table(title, columns, [list(r) for r in rows[:cap]], total, note, open)
+        t = Table(title, columns, [list(r) for r in rows[:cap]], total, note, open, private)
         self.tables.append(t)
         return t
 
@@ -178,3 +205,16 @@ def verdict_for(score_value: int) -> str:
         if score_value >= threshold:
             return name
     return "clean"
+
+
+def redact(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A stored stage report as a moderator may see it: no client evidence,
+    no private tables, no private details (signatures stay with admins)."""
+    if not isinstance(report, dict):
+        return report
+    out = dict(report)
+    out.pop("evidence", None)
+    out["tables"] = [t for t in report.get("tables") or [] if not (isinstance(t, dict) and t.get("private"))]
+    out["findings"] = [{k: v for k, v in f.items() if k != "private_detail"} if isinstance(f, dict) else f
+                       for f in report.get("findings") or []]
+    return out

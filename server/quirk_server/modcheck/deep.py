@@ -48,11 +48,23 @@ MAX_NATIVE_BYTES = 48 << 20
 MAX_ROWS = 400
 NESTED_EXT = (".jar", ".zip", ".litemod")
 KIND_PHRASE = {"own class": "the class's own name", "class reference": "a class reference", "string": "a string literal",
-               "member": "a field or method name"}
+               "member": "a field or method name", "built": "a string the code builds one character at a time"}
 NATIVE_EXT = (".dll", ".so", ".dylib", ".jnilib", ".exe", ".sys")
 
 #: Column headers of the result tables (the first column is always where in
 #: the jar the row comes from, so nested rows merge into the parent's table).
+#: Tables that hold signature patterns: admins only.
+PRIVATE_TABLES: frozenset[str] = frozenset({"Signatures"})
+
+
+def public_detail(f: DeepFinding) -> str:
+    """What a moderator sees of a finding: signature findings without the
+    pattern and the matched text."""
+    if f.family == "signature":
+        return "The code matches a cheat client's signature (shown to admins only)."
+    return f.detail
+
+
 TABLES: dict[str, list[str]] = {
     "Nested jars": ["Path", "Size", "SHA-256", "Mod", "Version", "Verdict"],
     "Signatures": ["Class", "Client", "Pattern", "Context"],
@@ -82,6 +94,8 @@ class DeepFinding:
     #: ``modules``, ``loader``, ``native``, ``agent``, ``obfuscation``,
     #: ``mixin``, ``reflection``, ``structure``, ``names``.
     family: str
+    #: The cheat client this is exact evidence of (client identification).
+    client: str = ""
 
 
 @dataclass(slots=True)
@@ -122,7 +136,8 @@ class DeepResult:
                 sha1=str(d.get("sha1") or ""), md5=str(d.get("md5") or ""), size=int(d.get("size") or 0),
                 file_name=str(d.get("file_name") or ""), zip_ok=bool(d.get("zip_ok", True)), error=d.get("error"),
                 meta=dict(d.get("meta") or {}), stats=dict(d.get("stats") or {}),
-                findings=[DeepFinding(str(f["level"]), str(f["title"]), str(f.get("detail") or ""), str(f.get("family") or ""))
+                findings=[DeepFinding(str(f["level"]), str(f["title"]), str(f.get("detail") or ""), str(f.get("family") or ""),
+                                      str(f.get("client") or ""))
                           for f in d.get("findings") or [] if isinstance(f, dict) and f.get("level") in _RANK],
                 tables={str(k): [list(r) for r in v] for k, v in (d.get("tables") or {}).items() if isinstance(v, list)},
             )
@@ -481,9 +496,9 @@ class _Run:
 
     # -- helpers ----------------------------------------------------------------
 
-    def add(self, level: str, title: str, detail: str, family: str, chain: str) -> None:
+    def add(self, level: str, title: str, detail: str, family: str, chain: str, client: str = "") -> None:
         where = f"in nested jar {chain}: " if chain else ""
-        self.findings.append(DeepFinding(level, title, where + detail, family))
+        self.findings.append(DeepFinding(level, title, where + detail, family, client))
 
     def row(self, table: str, row: list[Any]) -> None:
         rows = self.tables[table]
@@ -571,7 +586,7 @@ class _Run:
             self.row("Runtime code loading", [name, f"encrypted-looking data, {size} bytes"])
         if len(kinds) >= R.PAYLOAD_MIN_ENTRY_KINDS:
             self.add(DETECT, "Encrypted client behind every loader's entry point",
-                     f"{what}; started the same way from {', '.join(kinds)}. Injected clients (Doomsday) ship like this.", "loader", "")
+                     f"{what}; started the same way from {', '.join(kinds)}. Injected clients ship like this.", "loader", "")
         else:
             self.add(WARNING, "Decrypts its classes from bundled data",
                      f"{what}{'; entry points: ' + ', '.join(kinds) if kinds else ''}. The real code only exists in memory.", "loader", "")
@@ -726,6 +741,13 @@ class _Run:
             else:
                 kind = "member"
             st.sig_hits[idx].append((where, variant, kind, u[:160]))
+        # strings kept out of the constant pool on purpose: a client name hidden this way is code
+        for text in info.built_strings:
+            low = text.lower()
+            for idx, s in enumerate(sig.MEMORY_SIGNATURES):
+                pat = s.pattern.decode("latin-1") if isinstance(s.pattern, bytes) else s.pattern
+                if len(pat) >= 6 and pat.lower() in low:
+                    st.sig_hits[idx].append((where, pat, "built", text[:160]))
         for m in self.m.obf_code_re.finditer(joined):
             needle = m.group(0).lower()
             display, level = self.m.obf_by_needle.get(needle, (needle, INFO))
@@ -733,7 +755,7 @@ class _Run:
                 st.obf[display] = (level, where, m.group(0))
 
     def strings(self, info: ClassInfo, where: str, st: _ArchState) -> None:
-        for s in info.strings:
+        for s in [*info.strings, *info.built_strings]:
             if not s or len(s) > 4000:
                 continue
             norm = re.sub(r"[\s_\-]", "", s).lower()
@@ -821,9 +843,11 @@ class _Run:
         signals = content_signals(jar, max_samples=2000)
         if self.include_names and not st.chain:
             signals += jar_name_signals(jar)
+        from .names import CHEAT_CLIENT as _CC
+
         for s in signals:
             if s.finding:
-                self.add(s.level, s.title, s.reason, _family(s.family), st.chain)
+                self.add(s.level, s.title, s.reason, _family(s.family), st.chain, s.subject if s.verdict == _CC else "")
 
     # -- natives ----------------------------------------------------------------------------
 
@@ -880,6 +904,8 @@ class _Run:
                 path_pattern = "/" in s.pattern or "." in s.pattern
                 if kind in ("own class", "class reference"):
                     lv = DETECT if path_pattern else (s.code_severity or s.severity)
+                elif kind == "built":
+                    lv = s.code_severity or s.severity
                 else:
                     lv = (s.code_severity or s.severity) if looks_like_code(text, variant) else s.severity
                 lv = rules.max_level([lv]) or INFO
@@ -892,11 +918,11 @@ class _Run:
             redundant = kind == "own class" and any(variant.replace(".", "/") in d for d in rule_detects)
             if best_level in (WARNING, DETECT) and not redundant:
                 more = f" (and {len(hits) - 1} more)" if len(hits) > 1 else ""
-                self.add(best_level, f"{s.client} signature in the code", f"{where}: '{variant}' in {KIND_PHRASE[kind]} ({text}){more}",
-                         "signature", chain)
+                self.add(best_level, "Cheat client signature in the code", f"{where}: '{variant}' in {KIND_PHRASE[kind]} ({text}){more}",
+                         "signature", chain, s.client)
         # cheat client hosts
         for base, (where, host, text) in st.domains.items():
-            self.add(DETECT, f"{R.CHEAT_DOMAINS[base]} website in the code", f"{where}: {host} ({text})", "domain", chain)
+            self.add(DETECT, "Cheat client website in the code", f"{where}: {host} ({text})", "domain", chain, R.CHEAT_DOMAINS[base])
         for host, (where, text) in sorted(st.hosts.items()):
             self.row("URLs and domains", [where, host, text])
         for where, text in st.webhooks[:3]:
@@ -1089,14 +1115,14 @@ def analyze_bytes(data: bytes, file_name: str = "", *, limits: Limits | None = N
 
 
 def _merge(findings: list[DeepFinding]) -> list[DeepFinding]:
-    """One finding per (level, title, family); details of repeats joined."""
-    groups: dict[tuple[str, str, str], list[DeepFinding]] = {}
+    """One finding per (level, title, family, client); details of repeats joined."""
+    groups: dict[tuple[str, str, str, str], list[DeepFinding]] = {}
     for f in findings:
-        groups.setdefault((f.level, f.title, f.family), []).append(f)
+        groups.setdefault((f.level, f.title, f.family, f.client), []).append(f)
     out = []
-    for (level, title, family), fs in groups.items():
+    for (level, title, family, client), fs in groups.items():
         details = list(dict.fromkeys(f.detail for f in fs))
         detail = "\n".join(details[:3]) + (f"\n(and {len(details) - 3} more)" if len(details) > 3 else "")
-        out.append(DeepFinding(level, title, detail, family))
+        out.append(DeepFinding(level, title, detail, family, client))
     out.sort(key=lambda f: -_RANK[f.level])
     return out

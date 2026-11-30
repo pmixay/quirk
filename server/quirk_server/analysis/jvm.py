@@ -134,6 +134,31 @@ def _trusted_generated(row: list, packages: list[dict]) -> bool:
     return bool(classes) and all(_CLIENT_GENERATED.search(c) for c in classes)
 
 
+def _build_marker(names: list[str]) -> str | None:
+    """Doomsday's obfuscator: every class name of a build is unprintable and
+    ends with the same marker of 4 to 6 characters plus 1 or 2 more ("ycbc" in
+    one build, "\\x16\\x13\\x0ft\\x0f" in another). The marker is returned
+    when at least 90% of 200 or more names share it there."""
+    if len(names) < 200:
+        return None
+    if sum(1 for n in names if _obfuscated_name(n)) < 0.9 * len(names):
+        return None
+    counts: dict[str, int] = defaultdict(int)
+    for n in names:
+        seen = set()
+        for tail in (1, 2):
+            for k in (4, 5, 6):
+                end = len(n) - tail
+                if end - k >= 1:
+                    seen.add(n[end - k:end])
+        for m in seen:
+            counts[m] += 1
+    if not counts:
+        return None
+    best = max(counts, key=lambda m: (counts[m], len(m)))
+    return best if counts[best] >= 0.9 * len(names) else None
+
+
 def _game_class(name: str) -> bool:
     return any(name.startswith(p) if p else "." not in name for p in js.GAME_PREFIXES)
 
@@ -237,9 +262,8 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         for prefix, display, anchored in cheat_pkgs:
             if _in_package(name, prefix, anchored):
                 n = len(pkg.get("classes") or [])
-                rep.add("detect", f"Cheat client code loaded in the game: {display}",
-                        f"{label}: package {name} ({n} classes, e.g. {', '.join((pkg.get('classes') or [])[:3])}), {where(pkg)}.{running_note(name)}",
-                        "cheat_code")
+                rep.evidence_for(display, f"{label}: package {name} loaded ({n} classes, e.g. {', '.join((pkg.get('classes') or [])[:3])}), "
+                                          f"{where(pkg)}.{running_note(name)}")
                 flagged_pkgs.add(name)
                 break
 
@@ -270,9 +294,8 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         if level == "info":
             continue
         loc = jar or "no jar (defined from memory)"
-        rep.add(level, f"{s.client} signature in a loaded class",
-                f"{label}: {cls} contains '{s.pattern}' ({h.get('context', '')[:120]}), from {loc}, loaded by {loader_name(h.get('loader'))}.",
-                "signature")
+        rep.evidence_for(s.client, f"{label}: {cls} contains '{s.pattern}' ({h.get('context', '')[:120]}), from {loc}, "
+                                   f"loaded by {loader_name(h.get('loader'))}.", level)
 
     # -- classes defined from memory / added to the boot class path -------------
     memory_rows, boot_rows = [], []
@@ -304,13 +327,21 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         obf = [f"{p.get('name')}.{c}" for p in packages if (p.get("name") or "") in sus_names and p.get("source") is None
                for c in p.get("classes") or [] if _obfuscated_name(f"{p.get('name')}.{c}")]
         hidden_loaders = sorted({row[2] for row in suspicious_mem if _HIDDEN_NAME.search(row[2])})
+        for lname in sorted({row[2] for row in suspicious_mem}):
+            names = [c for p in packages if p.get("source") is None and loader_name(p.get("loader")) == lname for c in p.get("classes") or []]
+            marker = _build_marker(names)
+            if marker and (_HIDDEN_NAME.search(lname) or _obfuscated_name(lname)):
+                share = sum(1 for n in names if marker in n[-len(marker) - 2:]) / len(names)
+                rep.evidence_for("Doomsday", f"{label}: {len(names)} classes defined from memory by {_printable(lname)}, named by its "
+                                             f"obfuscator: {share:.1%} end with the build marker {_printable(marker)!r} and 1 or 2 more "
+                                             "characters, and the names are not printable.")
         if hidden_loaders:
             by_hidden = [row for row in suspicious_mem if row[2] in hidden_loaders]
             n_hidden = sum(row[1] for row in by_hidden)
             top_hidden = ", ".join(f"{_printable(row[0])} ({row[1]})" for row in by_hidden[:4])
             rep.add("detect", "Classes defined from memory by a hidden class loader",
                     f"{label}: {n_hidden} classes ({top_hidden}) loaded by {_printable(hidden_loaders[0])}, a class loader that is itself "
-                    "a hidden class. Nothing legit hides its class loader; injected clients (Doomsday) load their code this way.",
+                    "a hidden class. Nothing legit hides its class loader; injected clients load their code this way.",
                     "memory_classes")
         elif len(obf) >= 5:
             rep.add("detect", "Classes defined from memory with obfuscated names",
@@ -324,9 +355,8 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
     # (only its subpackages are real libraries, e.g. net.java.games.input)
     dd = [pkg for pkg in packages if pkg.get("name") == "net.java" and pkg.get("classes")]
     if dd:
-        rep.add("detect", "Cheat client code loaded in the game: Doomsday loader",
-                f"{label}: classes {', '.join(sorted({c for p in dd for c in p.get('classes') or []})[:8])} in package net.java, "
-                f"{where(dd[0])}. They decrypt Doomsday into memory.", "cheat_code")
+        rep.evidence_for("Doomsday", f"{label}: its loader's classes {', '.join(sorted({c for p in dd for c in p.get('classes') or []})[:8])} "
+                                     f"in package net.java, {where(dd[0])}.")
     if boot_rows:
         rep.add("warning", "Classes added to the boot class path",
                 f"{label}: {', '.join(row[0] for row in boot_rows[:5])}. Done with -Xbootclasspath/a or by a Java agent.", "boot_classes")

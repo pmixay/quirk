@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .. import auth, embed, eta, pins as P, store
+from .. import auth, clients, embed, eta, pins as P, store
 from ..agent_api import AgentService
 from ..analysis import STAGE_TITLES, AnalysisRunner
 from ..analysis.context import unpack_raw
@@ -25,7 +25,7 @@ from ..keys import load_or_create_identity, public_key_b64
 from ..modcheck.uploads import maybe_purge as maybe_purge_uploads
 from ..plan import PLAN, no_game_instance
 from ..ratelimit import RateLimiter
-from ..report import normalize_severity
+from ..report import normalize_severity, redact
 
 log = logging.getLogger("quirk.web")
 MAX_AGENT_BODY = 64 * 1024 * 1024
@@ -466,10 +466,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                      "received_at": r["received_at"], "elapsed_ms": r["elapsed_ms"]}
             if r["analysis"]:
                 entry["state"] = "error" if r["error"] else "done"
-                entry["report"] = json.loads(r["analysis"])
+                rep = json.loads(r["analysis"])
+                entry["report"] = rep if user.is_admin else redact(rep)
             else:
                 entry["state"] = "analyzing"
             stages.append(entry)
+        # which clients the evidence of every stage points to (first, above the stages)
+        client_rep = clients.report(core.db, pid, STAGE_TITLES)
+        if client_rep:
+            stages.insert(0, {"kind": clients.KIND, "title": clients.TITLE, "state": "done",
+                              "report": client_rep if user.is_admin else redact(client_rep)})
         events = [dict(e) for e in core.db.query(
             "SELECT ts, level, code, severity, message FROM events WHERE pin_id = ? ORDER BY id", (pid,))]
         integrity = []
@@ -533,6 +539,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "analysis": json.loads(r["analysis"]) if r["analysis"] else None,
             }
         data["events"] = [dict(e) for e in core.db.query("SELECT * FROM events WHERE pin_id = ? ORDER BY id", (row["id"],))]
+        data["clients"] = clients.report(core.db, row["id"], STAGE_TITLES)
         return Response(json.dumps(data, indent=1, default=str), media_type="application/json",
                         headers={"Content-Disposition": f'attachment; filename="quirk-{row["pin"]}-report.json"'})
 

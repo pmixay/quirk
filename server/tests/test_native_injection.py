@@ -254,8 +254,9 @@ def test_cheat_server_in_the_dns_cache(ctx):
     ])
     found = dns_findings(rep)
     assert [(f.severity, f.title) for f in found] == [("detect", "Cheat client server in the DNS cache")] * 2
-    assert "Doomsday domain doomsdayclient.com: api.doomsdayclient.com, doomsdayclient.com" in found[0].detail
-    assert "Vape domain vape.gg: auth.vape.gg" in found[1].detail
+    assert "api.doomsdayclient.com, doomsdayclient.com" in found[0].detail and "Doomsday" not in found[0].detail
+    assert "auth.vape.gg" in found[1].detail
+    assert {(e.client, e.level) for e in rep.evidence} == {("Doomsday", "detect"), ("Vape", "detect")}
     t = table(rep, "DNS cache")
     assert [r[2] for r in t.rows] == ["Doomsday server", "Vape server", "Doomsday server", ""]
     assert t.rows[-1] == ["www.google.com", "A", ""]

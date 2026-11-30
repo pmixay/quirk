@@ -11,6 +11,7 @@ keeps blocklists of cheat strings in its heap, which are no evidence.
 
 from __future__ import annotations
 
+import json
 import os
 import random
 from pathlib import Path
@@ -65,8 +66,13 @@ def levels(res, level: str) -> list[str]:
 def test_doomsday_loader_jar_is_detected():
     res = analyze_bytes(doomsday_like_jar(), "1UB37IN.jar")
     d = levels(res, "detect")
-    assert "Cheat client code: Doomsday loader" in d
+    assert "Cheat client loader classes" in d
     assert "Encrypted client behind every loader's entry point" in d
+    assert "Doomsday" in {f.client for f in res.findings}
+    # moderators see the jar's own entries, never the client name or the rule that matched
+    assert not any("Doomsday" in f.title or "Doomsday" in f.detail for f in res.findings)
+    loader = next(f for f in res.findings if f.title == "Cheat client loader classes")
+    assert "net/java" not in loader.detail
     f = next(f for f in res.findings if f.title.startswith("Encrypted client"))
     assert "Fabric" in f.detail and "LabyMod addon" in f.detail and "Java agent" in f.detail
 
@@ -178,9 +184,9 @@ def test_doomsday_loader_classes_in_the_game(ctx):
     r["packages"].append({"name": "net.java", "loader": 1, "source": 1, "classes": ["f", "h", "n"]})
     r["packages"].append({"name": "net.java.games.input", "loader": 1, "source": 0, "classes": ["Controller"]})
     rep = run_probe(ctx, r)
-    d = [f for f in rep.findings if f.severity == "detect"]
-    assert [f.title for f in d] == ["Cheat client code loaded in the game: Doomsday loader"]
-    assert "classes f, h, n in package net.java" in d[0].detail
+    assert not [f for f in rep.findings if f.severity == "detect"]  # no generic finding names it
+    ev = [e for e in rep.evidence if e.client == "Doomsday"]
+    assert len(ev) == 1 and "f, h, n in package net.java" in ev[0].proof
 
 
 def test_reserved_interface_slot_is_context(ctx):
@@ -210,7 +216,9 @@ def test_lunar_blocklist_strings_are_not_evidence(ctx):
 
 def test_the_same_string_in_a_vanilla_game_is_a_detect(ctx):
     rep = memory.analyze(_memory_raw(200, b"doomsdayclient.com"), ctx)
-    assert "Doomsday signature in javaw.exe (PID 200)" in [f.title for f in rep.findings if f.severity == "detect"]
+    assert [(e.client, e.level) for e in rep.evidence] == [("Doomsday", "detect")]
+    t = next(t for t in rep.tables if t.title.startswith("Signature hits"))
+    assert t.private  # the signature is for admins
 
 
 def test_heap_search_skipped_only_for_probed_anticheat_clients(ctx):
@@ -235,8 +243,9 @@ def test_doomsday_cache_folder(ctx):
     rep = traces.analyze({"entries": [{"path": "C:\\Users\\steve\\AppData\\Roaming\\.minecraft\\doomsday", "exists": True},
                                       {"path": "C:\\Users\\steve\\Downloads\\doomsday", "exists": False},
                                       {"path": "C:\\Users\\steve\\notdoomsday", "exists": True}]}, ctx)
-    d = [f for f in rep.findings if f.severity == "detect"]
-    assert [f.title for f in d] == ["Doomsday cache folder present in the game folder"]
+    assert not [f for f in rep.findings if f.severity == "detect"]
+    assert [(e.client, e.level) for e in rep.evidence] == [("Doomsday", "detect")]
+    assert ".minecraft\\doomsday" in rep.evidence[0].proof
 
 
 def test_cache_folder_is_looked_for_in_working_directories(ctx):
@@ -345,3 +354,65 @@ def test_hidden_loader_detect_counts_only_its_own_classes(ctx):
     assert [f.title for f in d] == ["Classes defined from memory by a hidden class loader"]
     assert "1678 classes" in d[0].detail and "net.minecraft" not in d[0].detail
     assert not [f for f in rep.findings if f.title == "Hidden classes that are not lambdas"]  # the loader itself, already reported
+
+
+
+# -- client identification ----------------------------------------------------------------
+
+
+def test_client_identification_and_redaction():
+    from quirk_server import clients
+    from quirk_server.report import StageReport, redact
+
+    mem = StageReport("memory_scan", "Memory")
+    mem.evidence_for("Doomsday", "javaw.exe (PID 1): 'sMS`EqNZ_U' found 1x")
+    mem.table("Signature hits, javaw.exe (PID 1)", ["Client", "Pattern"], [["Doomsday", "sMS`EqNZ_U"]], private=True)
+    files = StageReport("stat_paths", "Traced files")
+    files.evidence_for("Doomsday", "its folder C:\\x\\doomsday exists")
+    dns = StageReport("system_info", "System")
+    dns.evidence_for("Vape", "DNS cache: vape.gg", "warning")
+    old = StageReport("prefetch", "Prefetch")
+    old.evidence_for("Akrien", "old trace", inactive=True)
+    built = clients.build({k: (r.title, r.to_dict()) for k, r in
+                           (("memory_scan", mem), ("stat_paths", files), ("system_info", dns), ("prefetch", old))})
+    got = {f.title: f for f in built.findings}
+    assert got["Doomsday client"].severity == "detect" and not got["Doomsday client"].inactive
+    assert "found in: Memory, Traced files" in got["Doomsday client"].detail
+    assert "sMS`EqNZ_U" not in got["Doomsday client"].detail and "sMS`EqNZ_U" in got["Doomsday client"].private_detail
+    assert got["Vape client"].severity == "warning"
+    assert got["Akrien client"].inactive
+    # what a moderator receives: no evidence, no private tables or details
+    for rep in (built.to_dict(), mem.to_dict()):
+        r = redact(rep)
+        text = json.dumps(r)
+        assert "sMS`EqNZ_U" not in text and "evidence" not in r
+    assert "sMS`EqNZ_U" in json.dumps(mem.to_dict())  # admins keep it
+
+
+def test_strings_built_one_character_at_a_time():
+    from quirk_server.modcheck.classfile import built_strings
+
+    # aload_2; bipush 'D'; invokevirtual #40 append(C); pop; ... as Doomsday's loader does
+    code = bytearray()
+    for ch in "DoomsDay":
+        code += bytes([0x2C, 0x10, ord(ch), 0xB6, 0x00, 40, 0x57])
+    code += bytes([0xB1])  # return
+    assert built_strings(bytes(code), {40}) == ["DoomsDay"]
+    # sipush for characters above 127, iconst for small values; another method ref breaks the run
+    code = bytes([0x11, 0x04, 0x1F, 0xB6, 0, 40, 0x11, 0x04, 0x20, 0xB6, 0, 40, 0x10, 0x41, 0xB6, 0, 40, 0x10, 0x42, 0xB6, 0, 40])
+    assert built_strings(code, {40}) == ["ПРAB"]
+    assert built_strings(bytes([0x10, 0x41, 0xB6, 0, 41] * 6), {40}) == []
+    assert built_strings(bytes([0x10, 0x41, 0xB6, 0, 40] * 3), {40}) == []  # under 4 characters
+
+
+def test_doomsday_obfuscator_fingerprint():
+    marker = "\x16\x13\x0ft\x0f"
+    names = [f"\x1d{i:04d}\x0e{marker}{chr(97 + i % 26)}{chr(98 + i % 20)}" for i in range(400)]
+    found = jvm._build_marker(names)
+    assert found and (marker[1:-1] in found)
+    # printable names with a shared suffix (class_NNNN, ...Mixin) are not it
+    assert jvm._build_marker([f"class_{i}" for i in range(400)]) is None
+    assert jvm._build_marker([f"Render{i}Mixin" for i in range(400)]) is None
+    assert jvm._build_marker(names[:100]) is None  # too few classes
+    mixed = names[:300] + [f"\x1d{i}\x0eqq{i % 7}zz" for i in range(100)]
+    assert jvm._build_marker(mixed) is None  # under 90% share it

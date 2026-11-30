@@ -567,3 +567,41 @@ def test_moderators_see_only_their_own_checks(env):
         assert getattr(bob, method)(url).status_code == 404, url
     assert alice.get(f"/api/panel/pins/{alice_pin}").status_code == 200
     assert client.get(f"/api/panel/pins/{alice_pin}").status_code == 200
+
+
+def test_client_evidence_is_for_admins_only(env):
+    client, core = env
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from quirk_server.auth import create_user
+    from quirk_server.report import StageReport
+
+    create_user(core.db, "carol", "correct horse battery 3")
+    mod = TestClient(client.app)
+    assert mod.post("/api/auth/login", json={"username": "carol", "password": "correct horse battery 3"}).status_code == 200
+    mod.headers["X-CSRF-Token"] = mod.get("/api/panel/me").json()["csrf"]
+    pin = new_pin(mod)
+    pid = core.db.scalar("SELECT id FROM pins WHERE pin = ?", (pin,))
+    rep = StageReport("memory_scan", "Memory")
+    rep.add("detect", "Classes defined from memory by a hidden class loader", "generic", "memory_classes")
+    rep.evidence_for("Doomsday", "javaw.exe: 'sMS`EqNZ_U' found 1x")
+    rep.table("Signature hits, javaw.exe (PID 1)", ["Client", "Pattern"], [["Doomsday", "sMS`EqNZ_U"]], private=True)
+    core.db.execute("INSERT INTO results (pin_id, task_id, kind, received_at, raw, analysis) VALUES (?, 1, 'memory_scan', 0, NULL, ?)",
+                    (pid, _json.dumps(rep.to_dict())))
+    seen_by_mod = mod.get(f"/api/panel/pins/{pin}").json()
+    text = _json.dumps(seen_by_mod)
+    assert "sMS`EqNZ_U" not in text and '"evidence"' not in text
+    stage = seen_by_mod["stages"][0]
+    assert stage["kind"] == "clients"
+    f = stage["report"]["findings"][0]
+    assert f["title"] == "Doomsday client" and f["severity"] == "detect" and "private_detail" not in f
+    seen_by_admin = client.get(f"/api/panel/pins/{pin}").json()
+    assert "sMS`EqNZ_U" in _json.dumps(seen_by_admin)
+    assert seen_by_admin["stages"][0]["report"]["findings"][0]["private_detail"]
+    assert client.get(f"/api/panel/pins/{pin}/export").json()["clients"]["findings"][0]["title"] == "Doomsday client"
+    # the client finding counts toward the verdict like any detect
+    from quirk_server import store as _store
+
+    assert _store.recompute_verdict(core.db, pid) == "cheater"

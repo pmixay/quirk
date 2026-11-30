@@ -481,10 +481,13 @@ def _stat_paths(ctx: AnalysisContext) -> dict | None:
         paths.append(f"{g}\\baritone")
         for marker in sig.GAME_LIBRARY_MARKERS:
             paths.append(f"{g}\\{marker.replace('/', chr(92))}")
-    # Doomsday's cache folder sits in the working directory: the game's
-    # (user.dir, from the probe) or the folder of a jar Java started
+        for folder in sig.CLIENT_FOLDERS:
+            paths.append(f"{g}\\{folder}")
+    # client folders also sit in the working directory: the game's (user.dir,
+    # from the probe) or the folder of a jar Java started
     for d in _working_dirs(ctx):
-        paths.append(f"{d}\\doomsday")
+        for folder in sig.CLIENT_FOLDERS:
+            paths.append(f"{d}\\{folder}")
     paths += paths_to_stat(ctx)
     seen: set[str] = set()
     unique = [p for p in paths if not (p.lower() in seen or seen.add(p.lower()))]

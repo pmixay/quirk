@@ -164,8 +164,9 @@ def test_cheat_mod_detects():
     r = analyze_bytes(J.cheat_mod())
     assert r.verdict == "cheat"
     det = titles(r, "detect")
-    assert "Vape website in the code" in det
-    assert "LiquidBounce signature in the code" in det
+    assert "Cheat client website in the code" in det
+    assert "Cheat client signature in the code" in det
+    assert {"Vape", "LiquidBounce"} <= {f.client for f in r.findings if f.level == "detect"}
     assert "Native code that attaches to the game's JVM and uses Minecraft classes" in det
     assert r.tables["Native libraries"][0][2] == "Windows DLL"
 

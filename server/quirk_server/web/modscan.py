@@ -23,7 +23,7 @@ from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from ..modcheck.cache import FOUND, NOT_FOUND, CacheUpdate
-from ..modcheck.deep import TABLES, DeepFinding, DeepResult, hashes, name_findings
+from ..modcheck.deep import PRIVATE_TABLES, TABLES, DeepFinding, DeepResult, hashes, name_findings, public_detail
 from ..modcheck.hashdb import HACK, NORMAL, get_hash_db
 from ..modcheck.modrinth import ModrinthVersion, fetch_projects, lookup_hashes
 from ..modcheck.uploads import FileRecord, FileStore, mod_cache
@@ -92,7 +92,8 @@ def register(app, core, user_dep) -> None:
                                   modrinth_checked_at=int(time.time()))], None)
         return _modrinth_view(status, v, cached=False)
 
-    def card(rec: FileRecord, deep: DeepResult, *, cached: bool, network: bool, file_name: str | None = None) -> dict[str, Any]:
+    def card(rec: FileRecord, deep: DeepResult, *, cached: bool, network: bool, file_name: str | None = None,
+             is_admin: bool = False) -> dict[str, Any]:
         name = file_name or rec.file_name or deep.file_name
         findings: list[DeepFinding] = list(deep.findings) + name_findings(deep.meta, name)
         lookups: dict[str, Any] = {}
@@ -123,13 +124,15 @@ def register(app, core, user_dep) -> None:
             "file_name": name, "verdict": verdict, "known": known, "source": rec.source, "first_seen": rec.first_seen,
             "analyzed_at": rec.analyzed_at, "cached": cached, "zip_ok": deep.zip_ok, "error": deep.error,
             "meta": deep.meta, "stats": deep.stats, "lookups": lookups,
-            "findings": [{"severity": f.level, "title": f.title, "detail": f.detail, "category": f.family} for f in findings],
+            # signatures (patterns, matched text) stay with admins
+            "findings": [{"severity": f.level, "title": f.title, "detail": f.detail if is_admin else public_detail(f), "category": f.family}
+                         for f in findings],
             "tables": [{"title": t, "columns": TABLES[t], "rows": deep.tables[t][:400],
-                        "total": len(deep.tables[t]) if len(deep.tables[t]) > 400 else None}
-                       for t in TABLES if deep.tables.get(t)],
+                        "total": len(deep.tables[t]) if len(deep.tables[t]) > 400 else None, "private": t in PRIVATE_TABLES}
+                       for t in TABLES if deep.tables.get(t) and (is_admin or t not in PRIVATE_TABLES)],
         }
 
-    def analyze_upload(body: bytes, name: str, user_id: int) -> dict[str, Any]:
+    def analyze_upload(body: bytes, name: str, user_id: int, is_admin: bool = False) -> dict[str, Any]:
         if not gate.acquire(timeout=WAIT_SECS):
             raise HTTPException(503, "The mod scanner is busy. Try again in a minute.")
         try:
@@ -140,7 +143,7 @@ def register(app, core, user_dep) -> None:
             if deep is None:  # pragma: no cover - bytes were just stored
                 raise HTTPException(500, "analysis failed")
             fresh = store.get(rec.sha256) or rec
-            return card(fresh, deep, cached=cached, network=True, file_name=name)
+            return card(fresh, deep, cached=cached, network=True, file_name=name, is_admin=is_admin)
         finally:
             gate.release()
 
@@ -151,7 +154,7 @@ def register(app, core, user_dep) -> None:
         body = await _read_capped(request, max(1, settings.modscan_max_file_mb) << 20)
         if not body or not is_zip(body):
             raise HTTPException(415, "Only .jar and .zip files can be scanned.")
-        return await run_in_threadpool(analyze_upload, body, _file_name(request.headers.get("x-file-name")), user.id)
+        return await run_in_threadpool(analyze_upload, body, _file_name(request.headers.get("x-file-name")), user.id, user.is_admin)
 
     @app.get("/api/panel/modscan/recent")
     def modscan_recent(user: user_dep, limit: int = 30) -> dict:
@@ -171,7 +174,7 @@ def register(app, core, user_dep) -> None:
         deep = store.deep(rec)
         if deep is None:
             raise HTTPException(410, "The file is no longer stored and its analysis is outdated. Upload it again.")
-        return card(store.get(sha256) or rec, deep, cached=cached, network=False)
+        return card(store.get(sha256) or rec, deep, cached=cached, network=False, is_admin=user.is_admin)
 
 
 def _modrinth_view(status: str | None, v: ModrinthVersion | None, *, cached: bool) -> dict[str, Any]:

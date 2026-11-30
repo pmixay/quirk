@@ -31,6 +31,11 @@ def run(ctx, report: dict, pid: int = 777):
     return jvm.analyze({"available": True, "processes": [{"pid": pid, "injected": True, "report": report}]}, ctx)
 
 
+def evidence(rep) -> list[tuple[str, str, str]]:
+    """``(client, level, proof)`` recorded for Client identification."""
+    return [(e.client, e.level, e.proof) for e in rep.evidence]
+
+
 def by_level(rep, level: str) -> list[str]:
     return [f.title for f in rep.findings if f.severity == level]
 
@@ -39,10 +44,11 @@ def test_real_probe_report_of_an_injected_client(ctx):
     """Report captured from a real JVM (crates/jvmprobe/tests/attach.rs)."""
     rep = run(ctx, json.loads(FIXTURE.read_text()))
     detects = by_level(rep, "detect")
-    assert "Cheat client code loaded in the game: LiquidBounce" in detects
-    f = next(f for f in rep.findings if f.title.startswith("Cheat client code loaded"))
-    assert "no jar (defined from memory)" in f.detail and "ProbeTarget$InjectLoader" in f.detail
-    assert "Running in thread(s): cheat-thread" in f.detail
+    # the client is identified from private evidence, not named in a finding here
+    ev = [p for c, lv, p in evidence(rep) if c == "LiquidBounce" and lv == "detect"]
+    assert any("no jar (defined from memory)" in p and "ProbeTarget$InjectLoader" in p and "Running in thread(s): cheat-thread" in p
+               for p in ev), ev
+    assert not any("LiquidBounce" in t for t in detects)
     # the agent is on the launch command here: context, not a flag
     assert "Java agent on the launch command" in by_level(rep, "info")
     # the fixture also patches a stand-in game class, redefines a running
@@ -127,7 +133,7 @@ def test_signature_strength_is_kept(ctx):
         {"signature": _sig(b"wurst"), "class": "com.fps.B", "loader": 1, "source": 1, "context": "bratwurst"},
     ]
     rep = run(ctx, r)
-    details = [f.detail for f in rep.findings if f.severity == "detect" and f.title == "Wurst signature in a loaded class"]
+    details = [p for c, lv, p in evidence(rep) if c == "Wurst" and lv == "detect"]
     assert any("com.fps.A" in d for d in details) and any("x.Y" in d for d in details)
     assert not any("com.fps.B" in d for d in details)
 
@@ -140,7 +146,7 @@ def test_cheat_modules_and_signature_in_a_jar(ctx):
     r["hits"] = [{"signature": wid, "class": "com.fps.boost.mods.KillAura", "loader": 1, "source": 1, "context": "https://doomsdayclient.com/auth"}]
     rep = run(ctx, r)
     assert "Cheat modules loaded in the game" in by_level(rep, "detect")
-    assert "Doomsday signature in a loaded class" in by_level(rep, "detect")
+    assert ("Doomsday", "detect") in [(c, lv) for c, lv, _ in evidence(rep)]
 
 
 def test_runtime_agent_with_memory_transformer(ctx):

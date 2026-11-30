@@ -96,7 +96,7 @@ def test_unknown_mods_are_uploaded_analysed_and_never_requested_again(env):
     assert uploads[0]["max_file_bytes"] == 32 << 20 and uploads[0]["max_total_bytes"] == 32 << 20
     rep = stage["report"]
     det = [f for f in rep["findings"] if f["severity"] == "detect"]
-    assert any(f["title"] == "Vape website in the code" and "sodiumplus.jar" in f["detail"] for f in det), rep["findings"]
+    assert any(f["title"] == "Cheat client website in the code" and "sodiumplus.jar" in f["detail"] for f in det), rep["findings"]
     assert d["verdict"] == "cheater"
     analysed = next(t for t in rep["tables"] if t["title"] == "Analysed jars")
     assert {r[0] for r in analysed["rows"]} == {"sodiumplus.jar", "tidyhud.jar"}
@@ -111,7 +111,7 @@ def test_unknown_mods_are_uploaded_analysed_and_never_requested_again(env):
     # a second scan with the same files asks for nothing and still reports
     d2, stage2, uploads2 = scan(client, core, jars, files)
     assert uploads2 == [{"kind": "upload_files", "files": [], "max_file_bytes": 32 << 20, "max_total_bytes": 32 << 20}]
-    assert any(f["title"] == "Vape website in the code" for f in stage2["report"]["findings"])
+    assert any(f["title"] == "Cheat client website in the code" for f in stage2["report"]["findings"])
     rows = next(t for t in stage2["report"]["tables"] if t["title"] == "Analysed jars")["rows"]
     assert {r[4] for r in rows} == {"earlier"}
 
@@ -220,7 +220,7 @@ def test_panel_scan_results(env):
     r = upload(client, J.cheat_mod(), "sodium-plus.jar")
     c2 = r.json()
     assert c2["verdict"] == "cheat"
-    assert {f["title"] for f in c2["findings"] if f["severity"] == "detect"} >= {"Vape website in the code", "LiquidBounce signature in the code"}
+    assert {f["title"] for f in c2["findings"] if f["severity"] == "detect"} >= {"Cheat client website in the code", "Cheat client signature in the code"}
 
     # same bytes again: cached analysis
     again = upload(client, J.clean_mod(), "renamed.jar").json()

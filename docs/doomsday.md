@@ -46,6 +46,19 @@ A second real scan, taken after Doomsday's self-destruct, still showed:
 - the journal: Chrome finished the download (`.crdownload` renamed to `hz6ur9su6bm.jar`). Three minutes later the jar
   was deleted, created and deleted again within the same second.
 
+## Identification
+
+Every check above is generic and names no client. "Doomsday client" is a separate finding that the client
+identification builds from exact evidence (see "Client identification" in [detections.md](detections.md)):
+- the loader's `net.java` classes in the game or in a jar;
+- its `doomsday` folder;
+- its known strings in memory;
+- strings it builds one character at a time in a jar ("Error load DoomsDay", `--doomsdayargs=`);
+- its obfuscator's fingerprint in the game: a hidden class loader and 200+ unprintable class names that share one build
+  marker before their last 1 or 2 characters. In the post-self-destruct scan, 99.7% of 1678 names did.
+
+Moderators see "Doomsday client" and where the evidence was found; the evidence itself is shown to admins only.
+
 ## Checks that catch it
 
 | Trace | Check |

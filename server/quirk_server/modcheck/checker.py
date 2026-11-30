@@ -794,8 +794,8 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
         if hit is None and main_dir == folder:
             hit = "main class " + (meta.get("main_class") or "")
         if hit is not None:
-            sigs.append(Signal("package", DETECT, f"Cheat client code: {display} loader",
-                               f"contains {original.get(hit, hit)} directly in {folder} (only its subfolders are real libraries)",
+            sigs.append(Signal("package", DETECT, "Cheat client loader classes",
+                               "classes in a package folder that only a cheat loader uses (real libraries use its subfolders)",
                                display, verdict=CHEAT_CLIENT))
 
     # 2. distinctive cheat names inside entry paths
@@ -1639,6 +1639,13 @@ class ModChecker:
         findings.sort(key=lambda f: (f[0], f[1]))
         for _, _, level, title, detail, cat in findings:
             rep.add(sev(level), title, detail, cat)
+        # exact evidence of a specific client (Client identification)
+        for r in results:
+            if r.status != "cheat":
+                continue
+            for s in r.signals:
+                if s.verdict == CHEAT_CLIENT and s.subject and s.level in (WARNING, DETECT) and not s.name_based:
+                    rep.evidence_for(s.subject, f"{r.jar.path or r.jar.name}: {s.title} ({s.reason})", sev(s.level))
 
         # summary
         def count(pred: Callable[[_JarResult], bool]) -> int:

@@ -41,16 +41,25 @@ def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str, str
     """``(scored severity, category, stage, listed severity)`` for every
     finding of a scan, including integrity flags. An inactive detect is listed
     with the detects but scored like a warning."""
+    from . import clients
+
     out: list[tuple[str, str, str, str]] = []
+    stored: dict[str, tuple[str, dict]] = {}
     for row in db.query("SELECT kind, analysis FROM results WHERE pin_id = ? AND analysis IS NOT NULL", (pin_id,)):
         try:
             rep = json.loads(row["analysis"])
         except ValueError:
             continue
+        stored[row["kind"]] = (row["kind"], rep)
         for f in rep.get("findings") or []:
             sev = f.get("severity")
             scored = "warning" if f.get("inactive") and normalize_severity(sev) == "detect" else sev
             out.append((scored, f"{row['kind']}:{f.get('category') or ''}", row["kind"], sev))
+    # one "<Client> client" finding per client the private evidence points to
+    built = clients.build(stored)
+    for f in built.findings if built else []:
+        scored = "warning" if f.inactive and f.severity == "detect" else f.severity
+        out.append((scored, f"{clients.KIND}:{f.title}", clients.KIND, f.severity))
     for row in db.query("SELECT code, severity FROM events WHERE pin_id = ? AND level = 'integrity'", (pin_id,)):
         out.append((row["severity"], "integrity:" + (row["code"] or "").split(":")[0], "integrity", row["severity"]))
     return out
