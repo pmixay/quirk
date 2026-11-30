@@ -28,9 +28,17 @@ def _dns_cache(rep: StageReport, raw: dict) -> None:
         key = (name.lower(), DNS_TYPES.get(rtype, str(rtype)))
         rows.setdefault(key, [name, key[1], f"{sig.CHEAT_DOMAINS[domain]} server" if domain else ""])
     for domain, names in sorted(hits.items()):
-        rep.add("detect", "Cheat client server in the DNS cache",
-                f"{sig.CHEAT_DOMAINS[domain]} domain {domain}: {', '.join(sorted(names))} was resolved on this PC "
-                "recently (Windows keeps DNS answers for up to a day).", "dns")
+        # the site itself (bare or www.) is also what a browser visit resolves;
+        # other subdomains (api., auth., cdn. of a client) are the client talking
+        site_only = all(n.rstrip(".") in (domain, "www." + domain) for n in names)
+        if site_only:
+            rep.add("warning", "Cheat client website in the DNS cache",
+                    f"{sig.CHEAT_DOMAINS[domain]} site {domain} was resolved on this PC recently (Windows keeps DNS answers "
+                    "for up to a day). A browser visit resolves it too.", "dns")
+        else:
+            rep.add("detect", "Cheat client server in the DNS cache",
+                    f"{sig.CHEAT_DOMAINS[domain]} domain {domain}: {', '.join(sorted(names))} was resolved on this PC "
+                    "recently (Windows keeps DNS answers for up to a day).", "dns")
     ordered = sorted(rows.values(), key=lambda r: (r[2] == "", r[0].lower(), r[1]))
     rep.table("DNS cache", ["Name", "Type", "Note"], ordered, cap=4096, open=bool(hits))
 

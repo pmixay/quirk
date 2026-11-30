@@ -393,21 +393,40 @@
 
     const STATE_BADGE = { pending: ["b-neutral", "Waiting"], running: ["b-accent b-live", "Running"], analyzing: ["b-accent", "Analyzing"], error: ["b-red", "Error"] };
 
+    // The deep analysis of uploaded mods is shown inside the Mods section.
+    const MERGED_STAGES = { upload_files: "mod_scan" };
+
+    function stageBody(s, body) {
+        const rep = s.report;
+        if (!rep) {
+            body.appendChild(h("p", { text: s.state === "pending" ? "Not run yet." : s.state === "running" ? "Running on the player's PC." : "Analyzing." }));
+            return;
+        }
+        if (rep.error) body.appendChild(h("p", { text: rep.error }));
+        if (rep.summary && rep.summary.length) body.appendChild(h("div", { class: "stats" }, rep.summary.map(function (kv) {
+            return h("div", { class: "stat" }, h("div", { class: "v", text: String(kv[1]) }), h("div", { class: "l", text: kv[0] }));
+        })));
+        (rep.tables || []).forEach(function (t) { body.appendChild(tableEl(t, s.kind + ":t:" + t.title)); });
+        if (!rep.error && !(rep.summary || []).length && !(rep.tables || []).length) body.appendChild(h("p", { text: "No data." }));
+    }
+
     function detailsView(d) {
-        return h("div", null, d.stages.map(function (s) {
-            const rep = s.report;
+        const byKind = {};
+        d.stages.forEach(function (s) { byKind[s.kind] = s; });
+        return h("div", null, d.stages.filter(function (s) { return !(MERGED_STAGES[s.kind] && byKind[MERGED_STAGES[s.kind]]); }).map(function (s) {
             const body = h("div", { class: "body" });
-            if (!rep) {
-                body.appendChild(h("p", { text: s.state === "pending" ? "Not run yet." : s.state === "running" ? "Running on the player's PC." : "Analyzing." }));
-            } else {
-                if (rep.error) body.appendChild(h("p", { text: rep.error }));
-                if (rep.summary && rep.summary.length) body.appendChild(h("div", { class: "stats" }, rep.summary.map(function (kv) {
-                    return h("div", { class: "stat" }, h("div", { class: "v", text: String(kv[1]) }), h("div", { class: "l", text: kv[0] }));
-                })));
-                (rep.tables || []).forEach(function (t) { body.appendChild(tableEl(t, s.kind + ":t:" + t.title)); });
-                if (!rep.error && !(rep.summary || []).length && !(rep.tables || []).length) body.appendChild(h("p", { text: "No data." }));
-            }
-            const st = STATE_BADGE[s.state];
+            stageBody(s, body);
+            let state = s.state;
+            Object.keys(MERGED_STAGES).forEach(function (k) {
+                const extra = byKind[k];
+                if (MERGED_STAGES[k] !== s.kind || !extra) return;
+                body.appendChild(h("h3", { class: "sub-head", text: extra.title }));
+                stageBody(extra, body);
+                // the busier of the two states shows on the section
+                const rank = { done: 0, pending: 1, analyzing: 2, running: 3, error: 4 };
+                if ((rank[extra.state] || 0) > (rank[state] || 0)) state = extra.state;
+            });
+            const st = STATE_BADGE[state];
             return keyed(h("details", { class: "block" },
                 h("summary", null, h("span", { text: s.title }), h("span", { class: "spacer" }), st ? h("span", { class: "badge " + st[0], text: st[1] }) : null),
                 body), "stage:" + s.kind, false);

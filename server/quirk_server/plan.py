@@ -189,6 +189,26 @@ def _jvm_probe(ctx: AnalysisContext) -> dict | None:
     }
 
 
+#: Clients that ship their own anti-cheat: their heap holds blocklists of cheat
+#: names, packages and domains (seen in Lunar: meteorclient, wurstclient,
+#: doomsdayclient.com... side by side), so heap strings are no evidence there.
+ANTICHEAT_CLIENTS = frozenset({"lunar", "badlion", "feather", "labymod"})
+
+
+def anticheat_client_pids(ctx: AnalysisContext) -> set[int]:
+    """Game processes of clients with a built-in anti-cheat."""
+    return {p["pid"] for p in java_processes(ctx.stage_raw("processes"))
+            if (lc := launchers.identify(p)) is not None and lc.key in ANTICHEAT_CLIENTS}
+
+
+def heap_search_skipped(ctx: AnalysisContext) -> list[int]:
+    """Processes whose heap is not searched for signatures: an anti-cheat
+    client the probe inspected (the probe judges its classes instead)."""
+    probed = {p["pid"] for p in (ctx.stage_raw("jvm_probe") or {}).get("processes") or []
+              if isinstance(p, dict) and (p.get("report") or {}).get("ok")}
+    return sorted(anticheat_client_pids(ctx) & probed)
+
+
 def _memory(ctx: AnalysisContext) -> dict | None:
     pids = [p["pid"] for p in java_processes(ctx.stage_raw("processes"))]
     if not pids:
@@ -204,17 +224,20 @@ def _memory(ctx: AnalysisContext) -> dict | None:
         "flip_first_case": False,
         "api_markers": markers,
         "api_region_max_bytes": 4 * 1024 * 1024,
-        "max_region_bytes": 256 * 1024 * 1024,
+        # 0: no per-region cap; big committed heap regions are read in chunks
+        # (they used to be skipped whole, leaving most of a large heap unread)
+        "max_region_bytes": 0,
         "max_bytes_per_process": 6 * 1024 * 1024 * 1024,
         "max_hits_per_signature": 50,
         "context_hits_per_signature": 3,
         "context_bytes": 48,
         "chunk_bytes": 4 * 1024 * 1024,
         "threads": 8,
-        # The game's heap is searched even when the probe inspected it: the
+        # The game's heap is searched even when the probe inspected it (the
         # probe only sees constant pools, while obfuscated clients decrypt
-        # their strings at runtime (only the heap and native memory hold them).
-        "skip_signature_pids": [],
+        # their strings at runtime), except in anti-cheat clients, whose heap
+        # holds blocklists of cheat strings.
+        "skip_signature_pids": heap_search_skipped(ctx),
     }
 
 
@@ -434,6 +457,22 @@ def _read_files(ctx: AnalysisContext) -> dict:
     }
 
 
+def _working_dirs(ctx: AnalysisContext) -> list[str]:
+    from .analysis.common import Volumes
+    from .analysis.prefetch import java_references
+
+    out: list[str] = []
+    for p in (ctx.stage_raw("jvm_probe") or {}).get("processes") or []:
+        props = dict(tuple(x) for x in ((p or {}).get("report") or {}).get("properties") or [] if isinstance(x, list | tuple) and len(x) == 2)
+        d = (props.get("user.dir") or "").rstrip("\\/")
+        if re.match(r"^[A-Za-z]:\\", d):
+            out.append(d)
+    for ref in java_references(ctx.stage_raw("prefetch"), Volumes(ctx)):
+        if ref.lower().endswith(".jar"):
+            out.append(ref.rsplit("\\", 1)[0])
+    return list(dict.fromkeys(out))[:50]
+
+
 def _stat_paths(ctx: AnalysisContext) -> dict | None:
     from .analysis.traces import paths_to_stat
 
@@ -442,6 +481,10 @@ def _stat_paths(ctx: AnalysisContext) -> dict | None:
         paths.append(f"{g}\\baritone")
         for marker in sig.GAME_LIBRARY_MARKERS:
             paths.append(f"{g}\\{marker.replace('/', chr(92))}")
+    # Doomsday's cache folder sits in the working directory: the game's
+    # (user.dir, from the probe) or the folder of a jar Java started
+    for d in _working_dirs(ctx):
+        paths.append(f"{d}\\doomsday")
     paths += paths_to_stat(ctx)
     seen: set[str] = set()
     unique = [p for p in paths if not (p.lower() in seen or seen.add(p.lower()))]

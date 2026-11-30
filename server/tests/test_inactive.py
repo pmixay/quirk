@@ -170,3 +170,15 @@ def test_an_active_detect_gives_cheater(ctx):
     _store(ctx, "bam", bam.analyze(_bam("C:\\Users\\Bob\\Downloads\\Nursultan.exe", T0 - 1 * DAY), ctx), 3)
     assert store.recompute_verdict(ctx.db, ctx.pin_id) == "cheater"
     assert _pin(ctx)["n_detect"] == 2
+
+
+def test_truncated_prefetch_name_is_not_an_unusual_extension(ctx):
+    """Prefetch keeps 29 characters: Defender's AM_DELTA_PATCH_1.463.461.0.EXE becomes '.EX'."""
+    raw = {"files": [{"file_name": "AM_DELTA_PATCH_1.463.461.0.EX-A321B295.pf", "exe_name": "AM_DELTA_PATCH_1.463.461.0.EX",
+                      "last_runs_unix": [T0 - 3600], "references": []}]}
+    rep = prefetch.analyze(raw, ctx)
+    assert not [f for f in rep.findings if f.severity in ("warning", "detect") and "unusual extension" in f.title]
+    # a short name with a strange extension is still flagged
+    raw["files"][0].update(file_name="TOOL.EX-A321B295.pf", exe_name="TOOL.EX")
+    rep = prefetch.analyze(raw, ctx)
+    assert [f.title for f in rep.findings if "unusual extension" in f.title]

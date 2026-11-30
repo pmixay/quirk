@@ -573,6 +573,20 @@ pub unsafe fn check(vm: RawIface, jni: RawIface, ti: RawIface, jni_version: i32,
                 continue;
             }
             let function = names.get(i).copied().unwrap_or("").to_string();
+            if function.is_empty() {
+                // a reserved slot: never called, so a value there is not a hook
+                if r.reserved.len() < 16 {
+                    r.reserved.push(InterfaceHook {
+                        table: table.into(),
+                        index: i as u32,
+                        function,
+                        kind: "reserved".into(),
+                        target: f as u64,
+                        target_module: sys::module_name(f),
+                    });
+                }
+                continue;
+            }
             if !jvm.contains(f) {
                 r.hooks.push(InterfaceHook {
                     table: table.into(),

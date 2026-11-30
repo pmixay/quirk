@@ -25,6 +25,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import math
 import re
 import time
 import tomllib
@@ -535,10 +536,69 @@ class _Run:
             if self.budget.time_up():
                 break
             self.nested(arch, e, st, depth, ancestors)
+        if not chain:
+            self.payload(arch, files, st)
         self.archive_findings(st, start)
         for pkg, n in st.packages.most_common(40):
             self.row("Packages", [chain or "(this jar)", pkg, n])
         return rules.max_level(f.level for f in self.findings[start:]), st.meta.meta
+
+    # -- encrypted class payloads -------------------------------------------------------
+
+    def payload(self, arch: Archive, files: list[Entry], st: _ArchState) -> None:
+        """A jar whose own code defines classes from bytes and that carries big
+        extensionless entries that look random: its real code is encrypted and
+        only exists in memory once loaded (Doomsday's loader). With entry
+        points for many loaders at once (Fabric, Forge, LabyMod, agent, plain
+        main), every way of starting it runs the same decryptor."""
+        if not st.define:
+            return
+        blobs: list[tuple[str, int]] = []
+        for e in files:
+            base = e.name.rsplit("/", 1)[-1]
+            if "." in base or e.usize < R.PAYLOAD_MIN_BYTES or self.budget.time_up():
+                continue
+            r = read(arch, e, 64 * 1024, self.budget)
+            if len(r.data) >= 4096 and _entropy(r.data) >= R.PAYLOAD_MIN_ENTROPY:
+                blobs.append((e.name, e.usize))
+        if not blobs:
+            return
+        kinds = self.entry_kinds(arch, files, st)
+        total = sum(n for _, n in blobs)
+        what = (f"{len(blobs)} encrypted-looking entr{'y' if len(blobs) == 1 else 'ies'} ({total >> 10} KiB, e.g. {blobs[0][0]}) "
+                f"decrypted into classes by {st.define[0][0]}")
+        for name, size in blobs[:20]:
+            self.row("Runtime code loading", [name, f"encrypted-looking data, {size} bytes"])
+        if len(kinds) >= R.PAYLOAD_MIN_ENTRY_KINDS:
+            self.add(DETECT, "Encrypted client behind every loader's entry point",
+                     f"{what}; started the same way from {', '.join(kinds)}. Injected clients (Doomsday) ship like this.", "loader", "")
+        else:
+            self.add(WARNING, "Decrypts its classes from bundled data",
+                     f"{what}{'; entry points: ' + ', '.join(kinds) if kinds else ''}. The real code only exists in memory.", "loader", "")
+
+    def entry_kinds(self, arch: Archive, files: list[Entry], st: _ArchState) -> list[str]:
+        meta, sources = st.meta, set(st.meta.meta.get("sources") or [])
+        kinds = []
+        if sources & {"fabric.mod.json", "quilt.mod.json"}:
+            kinds.append("Fabric")
+        if any(s.endswith("mods.toml") for s in sources):
+            kinds.append("Forge")
+        if "mcmod.info" in sources:
+            kinds.append("old Forge")
+        if any(meta.manifest.get(k) for k in R.AGENT_ATTRIBUTES):
+            kinds.append("Java agent")
+        if meta.manifest.get("Main-Class"):
+            kinds.append("java -jar")
+        if any("/" not in e.name and re.fullmatch(r"mod_\w+\.class", e.name) for e in files):
+            kinds.append("ModLoader")
+        for e in files:
+            if "/" in e.name or not e.name.lower().endswith(".json") or e.usize > 64 * 1024:
+                continue
+            text = read(arch, e, 64 * 1024, self.budget).data.decode("utf-8", "replace")
+            if '"mainClass"' in text and '"uuid"' in text:
+                kinds.append("LabyMod addon")
+                break
+        return kinds
 
     def bomb(self, path: str) -> None:
         lim = self.budget.limits
@@ -972,6 +1032,17 @@ def name_findings(meta: dict[str, Any], file_name: str) -> list[DeepFinding]:
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+
+def _entropy(data: bytes) -> float:
+    """Shannon entropy in bits per byte (8.0: random or encrypted)."""
+    if not data:
+        return 0.0
+    counts = [0] * 256
+    for b in data:
+        counts[b] += 1
+    n = len(data)
+    return -sum(c / n * math.log2(c / n) for c in counts if c)
 
 
 def analyze_bytes(data: bytes, file_name: str = "", *, limits: Limits | None = None, include_names: bool = False,

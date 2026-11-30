@@ -787,6 +787,17 @@ def content_signals(jar: Jar, max_samples: int = MAX_ENTRY_SAMPLES) -> list[Sign
         else:
             sigs.append(Signal("policy", sig.level, f"Banned utility: {sig.display}", where, sig.display, verdict=BANNED_UTILITY))
 
+    # 1b. classes or data directly in a package folder only cheats use
+    for folder, display in rules.ROOT_PACKAGE_TRAPS:
+        hit = next((s for s in samples if s.startswith(folder) and "/" not in s[len(folder):] and len(s) > len(folder)), None)
+        main_dir = main_class_path.rstrip("/").rsplit("/", 1)[0] + "/" if main_class_path != "/" else ""
+        if hit is None and main_dir == folder:
+            hit = "main class " + (meta.get("main_class") or "")
+        if hit is not None:
+            sigs.append(Signal("package", DETECT, f"Cheat client code: {display} loader",
+                               f"contains {original.get(hit, hit)} directly in {folder} (only its subfolders are real libraries)",
+                               display, verdict=CHEAT_CLIENT))
+
     # 2. distinctive cheat names inside entry paths
     in_dir: dict[str, str] = {}
     in_file: dict[str, str] = {}

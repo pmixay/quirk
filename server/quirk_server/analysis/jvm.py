@@ -29,6 +29,7 @@ about evidence, not only databases:
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from urllib.parse import unquote
 
@@ -89,6 +90,41 @@ def _trusted_client(name: str, *paths: str | None) -> bool:
     return False
 
 
+_HIDDEN_NAME = re.compile(r"[./]0x[0-9a-fA-F]{6,}$")
+#: Unicode categories that never appear in hand-written Java names: controls,
+#: format characters, private use, unassigned, spaces and symbols.
+_ODD_CATEGORIES = ("Cc", "Cf", "Co", "Cn", "Cs", "Zs", "Zl", "Zp", "Sm", "So", "Sk", "Sc")
+
+
+def _script(c: str) -> str:
+    try:
+        return unicodedata.name(c).split(" ", 1)[0]
+    except ValueError:
+        return "?"
+
+
+def _obfuscated_name(name: str) -> bool:
+    """A class or package name no compiler produces: control, format,
+    private-use, unassigned or space characters, symbols, or letters of
+    several scripts mixed in one identifier (``o\u0870\u0871g2ycbc``)."""
+    for part in re.split(r"[.$/]", name):
+        scripts = set()
+        for c in part:
+            if c.isascii():
+                if not (c.isalnum() or c == "_"):
+                    return True
+                if c.isalpha():
+                    scripts.add("LATIN")
+                continue
+            if unicodedata.category(c) in _ODD_CATEGORIES:
+                return True
+            if c.isalpha():
+                scripts.add(_script(c))
+        if len(scripts) > 1:
+            return True
+    return False
+
+
 def _game_class(name: str) -> bool:
     return any(name.startswith(p) if p else "." not in name for p in js.GAME_PREFIXES)
 
@@ -99,6 +135,11 @@ def _hidden_base(name: str) -> str:
 
 
 _DELETED_RISKY = ("\\temp\\", "\\tmp\\", "\\downloads\\", "\\desktop\\")
+
+
+def _printable(s: str) -> str:
+    """Names with control or invisible characters, shown with escapes."""
+    return "".join(c if c.isprintable() and unicodedata.category(c) not in ("Co", "Cn", "Cf") else f"\\u{ord(c):04x}" for c in s or "")
 
 
 def _module_key(simple: str) -> str | None:
@@ -244,9 +285,30 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
     memory_rows = [row[:5] for row in memory_rows]
     if suspicious_mem:
         total = sum(row[1] for row in suspicious_mem)
-        top = ", ".join(f"{row[0]} ({row[1]})" for row in suspicious_mem[:4])
-        rep.add("warning", "Classes defined from memory, with no jar behind them",
-                f"{label}: {total} classes in {len(suspicious_mem)} package(s): {top}. Injected clients load this way.", "memory_classes")
+        top = ", ".join(f"{_printable(row[0])} ({row[1]})" for row in suspicious_mem[:4])
+        sus_names = {row[0] for row in suspicious_mem}
+        obf = [f"{p.get('name')}.{c}" for p in packages if (p.get("name") or "") in sus_names and p.get("source") is None
+               for c in p.get("classes") or [] if _obfuscated_name(f"{p.get('name')}.{c}")]
+        hidden_loaders = sorted({row[2] for row in suspicious_mem if _HIDDEN_NAME.search(row[2])})
+        if hidden_loaders:
+            rep.add("detect", "Classes defined from memory by a hidden class loader",
+                    f"{label}: {total} classes ({top}) loaded by {_printable(hidden_loaders[0])}, a class loader that is itself a hidden "
+                    "class. Nothing legit hides its class loader; injected clients (Doomsday) load their code this way.", "memory_classes")
+        elif len(obf) >= 5:
+            rep.add("detect", "Classes defined from memory with obfuscated names",
+                    f"{label}: {total} classes ({top}), {len(obf)} named with characters no compiler produces, "
+                    f"e.g. {', '.join(_printable(n) for n in obf[:3])}. Injected clients load their code this way.", "memory_classes")
+        else:
+            rep.add("warning", "Classes defined from memory, with no jar behind them",
+                    f"{label}: {total} classes in {len(suspicious_mem)} package(s): {top}. Injected clients load this way.", "memory_classes")
+
+    # Doomsday's loader: single-letter classes directly in the package "net.java"
+    # (only its subpackages are real libraries, e.g. net.java.games.input)
+    dd = [pkg for pkg in packages if pkg.get("name") == "net.java" and pkg.get("classes")]
+    if dd:
+        rep.add("detect", "Cheat client code loaded in the game: Doomsday loader",
+                f"{label}: classes {', '.join(sorted({c for p in dd for c in p.get('classes') or []})[:8])} in package net.java, "
+                f"{where(dd[0])}. They decrypt Doomsday into memory.", "cheat_code")
     if boot_rows:
         rep.add("warning", "Classes added to the boot class path",
                 f"{label}: {', '.join(row[0] for row in boot_rows[:5])}. Done with -Xbootclasspath/a or by a Java agent.", "boot_classes")
@@ -348,6 +410,12 @@ def _hiding(rep: StageReport, label: str, r: dict, packages: list[dict], loader_
                 "Injected clients do this to hide their classes from inspection.", "hooks")
     elif ifc.get("error"):
         rep.add("info", "JVM interfaces were not checked", f"{label}: {ifc['error']}", "hooks")
+    for h in [h for h in ifc.get("reserved") or [] if isinstance(h, dict)]:
+        target = h.get("target_module") or "memory with no library behind it"
+        rows.append([(h.get("table") or "").upper(), f"reserved slot {h.get('index')}", "reserved", target, hex(int(h.get("target") or 0))])
+        rep.add("info", "A reserved JVM interface slot holds a pointer",
+                f"{label}: {(h.get('table') or '').upper()} reserved slot {h.get('index')} points to {target}. Nothing calls reserved "
+                "slots, so this is not a hook; some native code stores data there.", "hooks")
     rep.table(f"JVM interface hooks, {label}", ["Table", "Function", "Kind", "Target", "Address"], rows, open=bool(rows))
 
     # game classes whose constant pool names a class defined from memory

@@ -231,6 +231,10 @@ pub struct InterfaceReport {
     pub jvmti_entries: u32,
     #[serde(default)]
     pub hooks: Vec<InterfaceHook>,
+    /// Reserved slots holding a value (nothing calls them, so not a hook;
+    /// some code stores a pointer there).
+    #[serde(default)]
+    pub reserved: Vec<InterfaceHook>,
     #[serde(default)]
     pub error: Option<String>,
 }

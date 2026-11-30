@@ -432,4 +432,7 @@ GAME_LIBRARY_MARKERS: dict[str, tuple[str, str]] = {
     "libraries/com/github/ImpactDevelopment": ("Impact client libraries", "detect"),
     "libraries/cabaletta": ("Baritone libraries", "detect"),
     "libraries/net/minecraftxray": ("X-Ray libraries", "warning"),
+    # Doomsday's loader caches its downloads in "doomsday" under the working
+    # directory: the game folder, or the folder its jar was started from.
+    "doomsday": ("Doomsday cache folder", "detect"),
 }

@@ -100,3 +100,13 @@ def test_recycle_bin_window(ctx):
 ])
 def test_relevant_deletion(path, relevant):
     assert relevant_deletion(path) is relevant
+
+
+def test_journal_turned_off_on_the_system_drive(ctx):
+    """The agent reports the Win32 error code (ERROR_JOURNAL_NOT_ACTIVE = 1179)."""
+    rep = usn.analyze({"volumes": [{"volume": "C:", "error": "query journal: error 1179"}]}, ctx)
+    assert detects(rep) == ["USN journal on C: is turned off"]
+    rep = usn.analyze({"volumes": [{"volume": "D:", "error": "query journal: error 1179"}]}, ctx)
+    assert detects(rep) == []
+    rep = usn.analyze({"volumes": [{"volume": "C:", "error": "open volume: error 5"}]}, ctx)
+    assert detects(rep) == []

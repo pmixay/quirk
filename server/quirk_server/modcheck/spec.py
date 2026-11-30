@@ -130,6 +130,7 @@ def entry_hints() -> list[str]:
     """Substrings of zip entry names the checker needs to see."""
     hints: list[str] = []
     hints += [p.prefix for p in rules.PACKAGE_SIGNATURES]
+    hints += [d for d, _ in rules.ROOT_PACKAGE_TRAPS]
     hints += [token for token, _mode in rules.BRAND_TOKENS]
     hints += list(rules.MODULE_NAMES)
     hints += list(rules.PLUGIN_MARKERS)

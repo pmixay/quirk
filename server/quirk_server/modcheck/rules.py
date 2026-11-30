@@ -148,6 +148,11 @@ MODULE_SUFFIXES: tuple[str, ...] = ("", "module", "mod", "hack", "feature", "imp
 MODULE_MIN_DISTINCT = 3
 #: Zip entries that mark a server plugin (anti-cheat plugins name their
 #: checks after cheat modules).
+#: Package folders whose *direct* entries are a cheat although real libraries
+#: use their subfolders: Doomsday's loader keeps single-letter classes and its
+#: encrypted payload directly in ``net/java/`` (JInput is ``net/java/games/``).
+ROOT_PACKAGE_TRAPS: tuple[tuple[str, str], ...] = (("net/java/", "Doomsday"),)
+
 PLUGIN_MARKERS: tuple[str, ...] = ("plugin.yml", "paper-plugin.yml", "bungee.yml", "velocity-plugin.json")
 
 # ---------------------------------------------------------------------------
@@ -343,6 +348,7 @@ def _ruleset_version() -> str:
         ANALYZER_REVISION,
         [astuple(r) for r in NAME_RULES],
         [astuple(p) for p in PACKAGE_SIGNATURES],
+        ROOT_PACKAGE_TRAPS,
         sorted(CHEAT_MODS),
         BRAND_TOKENS,
         MODULE_NAMES,

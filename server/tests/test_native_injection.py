@@ -302,3 +302,9 @@ def test_cheat_domain_table():
     assert deeprules.CHEAT_DOMAINS.items() <= sig.CHEAT_DOMAINS.items()
     assert sig.cheat_domain("CDN.DoomsdayClient.com.") == "doomsdayclient.com"
     assert sig.cheat_domain("doomsdayclient.co") is None
+
+
+def test_cheat_website_alone_is_a_warning(ctx):
+    """The bare site (or www.) is what a browser visit resolves too."""
+    found = dns_findings(run_system(ctx, [{"name": "doomsdayclient.com", "rtype": 1}, {"name": "www.vape.gg", "rtype": 1}]))
+    assert [(f.severity, f.title) for f in found] == [("warning", "Cheat client website in the DNS cache")] * 2

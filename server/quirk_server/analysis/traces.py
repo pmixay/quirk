@@ -55,7 +55,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     for e in entries:
         path = e.get("path") or ""
         low = path.lower().replace("/", "\\")
-        marker = next(((m, v) for m, v in sig.GAME_LIBRARY_MARKERS.items() if low.endswith(m.lower().replace("/", "\\"))), None)
+        marker = next(((m, v) for m, v in sig.GAME_LIBRARY_MARKERS.items() if low.endswith("\\" + m.lower().replace("/", "\\"))), None)
         if marker:
             if e.get("exists"):
                 label, sev = marker[1]

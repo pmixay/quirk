@@ -63,7 +63,9 @@ root-partition CPUID privileges and is never flagged.
 | Check | Level |
 |---|---|
 | PC restarted in the window | warning |
-| Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable | info |
+| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache | detect |
+| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache | warning |
+| Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable; the DNS cache as a table | info |
 
 ## Processes
 
@@ -97,7 +99,11 @@ strings at runtime, so only the heap and native memory hold them, while the prob
 | Game code redefined while running (a frame of an obsolete method of a game class; other classes, or a launcher agent on the command line: warning) | detect |
 | Hidden classes that are not lambdas or method handles (named like cheat modules or in a cheat package: detect) | warning |
 | Classes loaded from a jar that was deleted afterwards (in Temp, Downloads, Desktop, or cheat-named: detect; elsewhere, e.g. a mod deleted while the game ran: warning; launchers' per-launch files excepted) | warning |
+| Classes defined from memory by a class loader that is itself a hidden class (Doomsday) | detect |
+| Classes defined from memory with names no compiler produces (control, private-use or unassigned characters, spaces, mixed scripts in one name), 5 or more | detect |
+| Doomsday loader classes (single-letter classes directly in package `net.java`; `net.java.games.input` and other subpackages are real libraries) | detect |
 | Classes defined from memory (no jar) by a non-standard class loader | warning |
+| A reserved JNI / JVMTI slot holds a pointer (nothing calls it, so not a hook) | info |
 | Java agent attached while the game was running (no `-javaagent` on its command line) | warning |
 | Non-JDK classes in the bootstrap loader; `jdk.boot.class.path.append` set | warning |
 | Game classes loaded from a jar in Downloads, Desktop, Documents or a temp folder (cheat-named: detect) | warning |
@@ -107,7 +113,11 @@ strings at runtime, so only the heap and native memory hold them, while the prob
 ## Memory (java / javaw)
 
 Signatures are sent per scan; hits come with a printable context. A hit inside a Java package/class path
-(`net/wurstclient/…`) is raised to its "code" level.
+(`net/wurstclient/…`) is raised to its "code" level. Clients with their own anti-cheat (Lunar, Badlion, Feather,
+LabyMod) keep blocklists of exactly these strings in their heap (`meteorclient`, `wurstclient`, `doomsdayclient.com`...
+side by side), so in their processes heap hits are context only, and when the probe inspected the game the heap is not
+searched at all; their classes are judged from inside the game instead. Large committed regions are read in chunks
+(a multi-GB heap used to be skipped region by region).
 
 | Check | Level |
 |---|---|
@@ -120,6 +130,12 @@ Signatures are sent per scan; hits come with a printable context. A hit inside a
 | Known cheat DLL loaded / unloaded; DLL named like `C_1251.NLS`; no-version-info DLL from a user folder with a known cheat size | detect |
 | No-version-info DLL from a user folder | warning |
 | Cheat client name in the game window title | detect |
+| Thread started in private or mapped memory outside every module (shellcode or a manually mapped DLL) | detect |
+| Thread started in an image hidden from the module list (user folder: detect) | warning |
+| JVMTI agent library (exports `Agent_OnAttach` / `Agent_OnLoad` / `Agent_OnUnload`) outside the JDK, from a user folder, temp, a network share, another drive or an unknown folder | detect |
+| JVMTI agent library in Program Files, Windows, ProgramData, AppData, a launcher folder or the Java runtime folder (launcher agents accepted by exact name, e.g. Badlion `native-modules\badlion_js.dll`); Java debugger agent `jdwp.dll` loaded | warning |
+| Thread still running at `LoadLibrary*` / `LdrLoadDll` (a DLL injection in progress); thread whose start memory was freed | warning |
+| JDK agent libraries (`instrument.dll`, `hprof.dll`) in the Java runtime folder | table only (context) |
 | Minecraft not running during the check; memory unreadable | warning |
 
 ## Mods
@@ -178,6 +194,8 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Check | Level |
 |---|---|
 | Cheat package path or brand anywhere in an uploaded jar (all entries, nested jars); memory signature in a class name or class reference; cheat-client website/auth host in the code; native code with cheat strings or that attaches to the JVM and names Minecraft classes | detect |
+| Doomsday loader: classes or data directly in `net/java/` (also in the mods-folder scan); an encrypted class payload (extensionless entries of 64 KiB or more that look random, decrypted by the jar's own `defineClass` code) behind entry points of 4 or more loaders at once (Fabric, Forge, old Forge, ModLoader, LabyMod addon, Java agent, `java -jar`) | detect |
+| Encrypted class payload with fewer entry points | warning |
 | Native code naming Minecraft classes; loads code from the internet; 4+ cheat-module names as strings; Discord webhook; Java agent targeting the game; heavy obfuscation or a cheat-favoured obfuscator; encrypted class entries; overlapping entries, zip bomb, zip quine; mod file changed during the check; uploaded bytes do not match the mod scan; unrequested upload | warning |
 | Commercial obfuscator; short class names; knockback-packet mixin; Windows natives; agent entry point; defineClass in own code; Minecraft code/reflection without metadata; unusual zip structure; analysis stopped early; mod file removed during the check | info |
 | Memory signature in a string literal | the signature's level (code level when the literal is a class path) |
@@ -191,7 +209,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Cheat/loader/cleaner executable run (more than 7 days before T0: inactive threat) | detect |
 | Java loaded a cheat-named jar/DLL | detect |
 | Prefetch folder recreated in the window | detect |
-| Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot | warning |
+| Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot; unusual extension (not for 29-character names, which Windows cuts: Defender's `AM_DELTA_PATCH_...EXE` shows as `.EX`) | warning |
 | Library-named image in Program Files or a Windows system folder (a known vendor image, e.g. DiskInternals' `DiskInternals.Preview.dll`, in its own folder is quiet) | info |
 
 ## USN journal
@@ -200,7 +218,9 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 |---|---|
 | Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted (more than 7 days before T0: inactive threat) | detect |
 | Executables/archives/mods deleted in the window (user folders, game folders, Recycle Bin, other drives; not updater/installer cleanup in Program Files, AppData or temp); ≥ 3 `.pf` deleted in the window; journal recreated in the window | detect |
-| Journal unavailable, mods deleted while Minecraft ran | warning |
+| Journal turned off on the system drive (`ERROR_JOURNAL_NOT_ACTIVE` 1179 or a deletion in progress) | detect |
+| Mods deleted while Minecraft ran | warning |
+| Journal unreadable on other drives or for other reasons | info |
 
 ## BAM, UserAssist, MuiCache, Compatibility Assistant, PCA (Windows 11)
 
@@ -259,6 +279,7 @@ The "Java agent in a launcher profile" check also reads Prism `instance.cfg`, Cu
 ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` and Microsoft Store profiles.
 
 | Impact client libraries in the game folder | detect |
+| `doomsday` folder (Doomsday loader's download cache) in the game folder, the game's working directory or the folder of a jar Java started | detect |
 | Baritone libraries (`libraries/cabaletta`) in the game folder | detect |
 | X-Ray libraries; `baritone` settings folder in the game directory (Baritone ran at some point) | warning |
 

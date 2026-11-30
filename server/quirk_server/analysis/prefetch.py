@@ -16,6 +16,10 @@ _KNOWN_JAR_DIRS = ("\\.minecraft\\", "\\versions\\", "\\libraries\\", "\\mods\\"
 _TEMP_NATIVES = ("lwjgl", "jna", "jnidispatch", "glfw", "openal", "jemalloc", "sqlite", "netty", "jinput", "zstd", "lz4")
 
 
+#: Prefetch keeps at most 29 characters of the image name (header and file name).
+PF_NAME_MAX = 29
+
+
 def pf_exe_part(file_name: str) -> str:
     """``NURSULTAN.EXE-C453E2C6.pf`` -> ``NURSULTAN.EXE``."""
     return re.sub(r"-[0-9A-Fa-f]{8}\.pf$", "", file_name)
@@ -81,7 +85,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 reasons.append((v.severity, title, f"{exe_name}, {fname}", False))
         elif cls == "data":
             reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name}, {fname}", False))
-        elif cls == "unusual":
+        elif cls == "unusual" and len(exe_name) < PF_NAME_MAX:
+            # a 29-character name was cut by Windows: "AM_DELTA_PATCH_1.463.461.0.EX"
+            # is Defender's AM_DELTA_PATCH_....EXE, its extension is unknown
             reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name}, {fname}", False))
         if has_invisible_chars(fname):
             reasons.append(("detect", "Invisible characters in a program name", fname, False))

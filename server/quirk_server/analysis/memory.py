@@ -4,7 +4,7 @@ import re
 
 from .. import launchers
 from .. import signatures as sig
-from ..plan import memory_signature_table
+from ..plan import anticheat_client_pids, heap_search_skipped, memory_signature_table
 from ..report import StageReport, severity_rank
 from .common import in_user_dir, in_windows_dir
 from .context import AnalysisContext
@@ -196,6 +196,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     generic_rows: list[list] = []
     proc_info = {p.get("pid"): p for p in (ctx.stage_raw("processes") or {}).get("processes") or [] if isinstance(p, dict)}
     system_drive = (ctx.stage_raw("system_info") or {}).get("system_drive") or "C:"
+    anticheat = anticheat_client_pids(ctx) if ctx else set()
+    skipped = set(heap_search_skipped(ctx)) if ctx else set()
 
     for p in procs:
         pid, pname = p.get("pid"), p.get("name") or "java"
@@ -203,7 +205,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         if not p.get("opened"):
             rep.add("warning", f"Could not read memory of {label}", p.get("error") or "", "memory")
             continue
-        if p.get("truncated"):
+        if pid in skipped:
+            rep.add("info", f"Heap of {label} not searched for signatures",
+                    "This client keeps lists of cheat names in memory for its own anti-cheat; its loaded classes were "
+                    "inspected from inside the game instead (Game internals).", "memory")
+        elif p.get("truncated") and int(p.get("bytes_scanned") or 0) > 0:
             rep.add("info", f"Memory scan of {label} hit the size limit", f"{int(p.get('bytes_scanned') or 0) >> 20} MiB scanned")
 
         # -- signatures -----------------------------------------------------
@@ -224,7 +230,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             severity = s.code_severity if (code and s.code_severity) else s.severity
             sample = (a["contexts"][0] if a["contexts"] else "")[:160]
             row = [s.client, s.pattern, a["count"], ", ".join(sorted(a["encodings"])), "yes" if code else "", sample]
-            if a["count"] < s.min_count or severity == "info":
+            # anti-cheat clients (Lunar, Badlion...) hold blocklists of exactly these strings
+            if a["count"] < s.min_count or severity == "info" or pid in anticheat:
                 generic_rows.append([label, *row])
                 continue
             sig_rows.append(row)

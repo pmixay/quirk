@@ -18,7 +18,7 @@ import hashlib
 from . import rules
 
 #: Bump for behaviour changes in :mod:`.deep` the tables do not capture.
-DEEP_REVISION = 1
+DEEP_REVISION = 2
 
 INFO, WARNING, DETECT = rules.INFO, rules.WARNING, rules.DETECT
 
@@ -93,6 +93,14 @@ JNI_LOAD: frozenset[tuple[str, str]] = frozenset({
     ("java/lang/Runtime", "loadLibrary"),
 })
 INSTRUMENTATION: frozenset[str] = frozenset({"addTransformer", "retransformClasses", "redefineClasses"})
+#: Encrypted class payloads: extensionless entries this big that look random
+#: (bits per byte) in a jar whose own code defines classes from bytes.
+PAYLOAD_MIN_BYTES = 64 * 1024
+PAYLOAD_MIN_ENTROPY = 7.6
+#: Entry points of this many different loaders at once (Fabric, Forge, old
+#: Forge, ModLoader, LabyMod addon, Java agent, java -jar) make it a detect.
+PAYLOAD_MIN_ENTRY_KINDS = 4
+
 AGENT_ATTRIBUTES: tuple[str, ...] = ("Premain-Class", "Agent-Class", "Launcher-Agent-Class")
 
 #: Packages of Minecraft itself (references to them = code that runs against the game).
@@ -183,7 +191,7 @@ def _version() -> str:
         sorted(DEFINE_CLASS_METHODS), sorted(URL_FETCH), sorted(JNI_LOAD), sorted(INSTRUMENTATION), AGENT_ATTRIBUTES,
         MC_PREFIXES, MC_MEMBER_RE, sorted(COMBAT_TARGETS), sorted(KNOCKBACK_TARGETS), OBFUSCATORS,
         sorted(OBFUSCATION_SIGNATURE_CLIENTS), CONFUSING_SHARE, CONFUSING_MIN, SHORT_SHARE, SHORT_MIN, BAD_CLASS_MIN,
-        METADATA_FILES,
+        METADATA_FILES, PAYLOAD_MIN_BYTES, PAYLOAD_MIN_ENTROPY, PAYLOAD_MIN_ENTRY_KINDS,
     )).encode())
     return f"{DEEP_REVISION}-{h.hexdigest()[:10]}"
 

@@ -42,8 +42,16 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         total += len(recs)
         if vol.get("error"):
             system_vol = name.upper().startswith("C")
-            sev = "detect" if system_vol and "not active" in vol["error"].lower() else "info"
-            rep.add(sev, f"USN journal on {name} unavailable", vol["error"], "tamper")
+            err = vol["error"].lower()
+            # ERROR_JOURNAL_NOT_ACTIVE (1179) / ERROR_JOURNAL_DELETE_IN_PROGRESS (1178):
+            # Windows keeps the journal on the system drive on; someone deleted it
+            off = "not active" in err or "1179" in err or "1178" in err or "delete in progress" in err
+            if system_vol and off:
+                rep.add("detect", f"USN journal on {name} is turned off",
+                        f"{vol['error']}. Windows keeps it on for the system drive; it is deleted with fsutil usn deletejournal "
+                        "to erase file history.", "tamper")
+            else:
+                rep.add("info", f"USN journal on {name} unavailable", vol["error"], "tamper")
             continue
         created = filetime_to_unix(vol.get("journal_id"))
         if created and created >= a.since and not (a.install and a.install >= a.since):
