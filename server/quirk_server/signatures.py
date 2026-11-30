@@ -177,10 +177,23 @@ EXECUTABLE_EXTENSIONS = (".exe", ".com", ".scr", ".tmp", ".bin", ".cpl", ".msi",
 #: Data-file extensions: a *program* with one of these was renamed to hide it
 #: (the "mp3/png hitboxes" trick from the 6.0 guide). Other odd extensions are
 #: only a warning; purely numeric ones (``python3.13``) are version suffixes.
+#: DLL-family extensions are judged by location instead (``analysis/libraries``)
+#: and are therefore not in this tuple. Value = level of a program image with
+#: that extension outside trusted locations: ``.dll``/``.sys``/``.mui`` were
+#: always "disguised program" (detect); the rest were "unusual extension".
+LIBRARY_EXTENSIONS: dict[str, str] = {
+    ".dll": "detect",  # dynamic library
+    ".sys": "detect",  # kernel driver
+    ".mui": "detect",  # language resource DLL
+    ".ocx": "warning",  # ActiveX control
+    ".drv": "warning",  # legacy driver library
+    ".ax": "warning",  # DirectShow filter
+    ".efi": "warning",  # firmware image
+}
 DATA_EXTENSIONS = (
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".avi",
     ".mkv", ".mov", ".txt", ".log", ".ini", ".cfg", ".json", ".xml", ".dat", ".osz", ".pdf", ".doc", ".docx",
-    ".xls", ".xlsx", ".zip", ".rar", ".7z", ".jar", ".dll", ".sys", ".ttf", ".nls", ".mui",
+    ".xls", ".xlsx", ".zip", ".rar", ".7z", ".jar", ".ttf", ".nls",
 )
 
 # ---------------------------------------------------------------------------

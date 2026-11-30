@@ -4,6 +4,7 @@ from .. import signatures as sig
 from ..report import StageReport
 from .common import DAY, RECENT, Anchors, Volumes, ago, filetime_to_unix, fmt_ts, in_user_dir, in_windows_dir
 from .context import AnalysisContext
+from .libraries import judge_library_image, verdict_title
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
 
@@ -25,7 +26,12 @@ def judge_executed(path: str, ts: int | None, since: int) -> list[tuple[str, str
         else:
             out.append(("info", f"Program with a generic cheat name ({h.label}) was run", "weak_name"))
     cls = extension_class(name)
-    if cls == "data":
+    if cls == "library":
+        v = judge_library_image(path)
+        if v.severity:
+            title, cat = verdict_title(v, path)
+            out.append((v.severity, title, cat))
+    elif cls == "data":
         out.append(("detect", f"Program disguised as a {ext} file was run", "fake_ext"))
     elif cls == "unusual" and ext not in (".lnk", ".url"):
         out.append(("warning", f"Program with an unusual extension ({ext}) was run", "fake_ext"))

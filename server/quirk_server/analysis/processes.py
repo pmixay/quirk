@@ -8,6 +8,7 @@ from ..plan import _arg_value, java_processes, looks_like_minecraft
 from ..report import StageReport
 from .common import fmt_ts, in_user_dir, in_windows_dir
 from .context import AnalysisContext
+from .libraries import judge_library_image, verdict_title
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
 #: Client names that never appear in vanilla/loader version ids.
@@ -113,7 +114,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         shown = path or name
         reasons: list[tuple[str, str]] = []
         ext_cls = extension_class(path or name)
-        if ext_cls == "data":
+        if ext_cls == "library":
+            lv = judge_library_image(path or name, process_image=True)
+            if lv.severity and (path or lv.kind != "unusual"):
+                reasons.append((lv.severity, verdict_title(lv, path or name, "is running")[0].lower()))
+        elif ext_cls == "data":
             reasons.append(("detect", f"program disguised as a {extension(path or name)} file"))
         elif ext_cls == "unusual" and path:
             reasons.append(("warning", f"program with an unusual extension ({extension(path)})"))

@@ -90,12 +90,15 @@ def is_executable_extension(path: str) -> bool:
 
 def extension_class(path: str) -> str:
     """``exe`` (normal), ``data`` (program disguised as a data file),
+    ``library`` (DLL family, judged by location in ``libraries``),
     ``unusual`` (odd extension) or ``none`` (no / version-number extension)."""
     ext = extension(path)
     if not ext or ext[1:].isdigit() or len(ext) > 12:
         return "none"
     if ext in sig.EXECUTABLE_EXTENSIONS:
         return "exe"
+    if ext in sig.LIBRARY_EXTENSIONS:
+        return "library"
     if ext in sig.DATA_EXTENSIONS:
         return "data"
     return "unusual"
