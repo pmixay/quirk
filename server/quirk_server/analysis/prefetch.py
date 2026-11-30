@@ -5,6 +5,7 @@ import re
 from ..report import StageReport
 from .common import RECENT, DAY, Anchors, Volumes, ago, fmt_ts, in_user_dir
 from .context import AnalysisContext
+from .libraries import judge_library_image, resolve_image_path, verdict_title, VENDOR_LIBRARY_IMAGES
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
 _JAVA_PF = re.compile(r"^javaw?\.exe-", re.IGNORECASE)
@@ -61,7 +62,22 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname}, Windows never renames prefetch files"))
         exe_name = header or exe_part
         cls = extension_class(exe_name)
-        if cls == "data":
+        if cls == "library":
+            # The .pf names the image; its own references hold the full path.
+            image = resolve_image_path(exe_name, f.get("references") or [], vols.normalize)
+            if image:
+                v = judge_library_image(image, process_image=True)
+                if v.severity:
+                    title, _ = verdict_title(v, image)
+                    reasons.append((v.severity, title, f"{image}, {fname}"))
+            elif exe_name.lower() in VENDOR_LIBRARY_IMAGES:
+                reasons.append(("warning", f"Known vendor program with a {extension(exe_name)} name ran, location unknown",
+                                f"{exe_name}, {fname}"))
+            else:  # location unknown: judged as before, like a user-folder image
+                v = judge_library_image(exe_name, process_image=True)
+                title, _ = verdict_title(v, exe_name)
+                reasons.append((v.severity, title, f"{exe_name}, {fname}"))
+        elif cls == "data":
             reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name}, {fname}"))
         elif cls == "unusual":
             reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name}, {fname}"))
@@ -99,7 +115,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                     java_refs.append([fname, path, note])
 
         for sev, title, why in reasons:
-            if sev != "info":
+            if sev != "info" or title.startswith("Library-named"):
                 rep.add(sev, title, why, "execution")
         if reasons:
             flagged.append([fname, header, fmt_ts(last), f.get("run_count"), "; ".join(r[1] for r in reasons)])

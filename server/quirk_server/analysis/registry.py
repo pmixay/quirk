@@ -11,6 +11,7 @@ from ..report import StageReport
 from .bam import judge_executed
 from .common import RECENT, Anchors, filetime_to_unix, fmt_ts, in_user_dir
 from .context import AnalysisContext
+from .libraries import is_resource_reference
 from .names import basename, match_exec_name
 
 REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ = 1, 2, 3, 4, 7
@@ -53,6 +54,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     executed: list[list] = []
     dialog_rows: list[list] = []
     other_rows: list[list] = []
+    seen_exec: set[tuple[str, str]] = set()  # one entry per program, however many values/hives record it
 
     for key in raw.get("keys") or []:
         path = key.get("path") or ""
@@ -69,8 +71,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             for v in values:
                 name = v.get("name") or ""
                 exe = re.sub(r"\.(FriendlyAppName|ApplicationCompany)$", "", name, flags=re.IGNORECASE)
-                if not re.match(r"^[a-zA-Z]:\\", exe):
-                    continue
+                if is_resource_reference(name) or not re.match(r"^[a-zA-Z]:\\", exe):
+                    continue  # "@shell32.dll,-21787" is a label read from a DLL, not a run
+                if (source, exe.lower()) in seen_exec:
+                    continue  # .FriendlyAppName and .ApplicationCompany describe the same run
+                seen_exec.add((source, exe.lower()))
                 for sev, title, cat in judge_executed(exe, None, a.since):
                     rep.add(sev, f"{title} ({source})", exe, cat)
                 if in_user_dir(exe) or match_exec_name(exe):
@@ -134,12 +139,14 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
 
 def executed_paths(raw: dict | None) -> list[str]:
-    out = []
+    out: list[str] = []
+    seen: set[str] = set()
     for key in (raw or {}).get("keys") or []:
         low = (key.get("path") or "").lower()
         if "muicache" in low or "compatibility assistant\\store" in low:
             for v in key.get("values") or []:
                 exe = re.sub(r"\.(FriendlyAppName|ApplicationCompany)$", "", v.get("name") or "", flags=re.IGNORECASE)
-                if re.match(r"^[a-zA-Z]:\\", exe):
+                if re.match(r"^[a-zA-Z]:\\", exe) and exe.lower() not in seen:
+                    seen.add(exe.lower())
                     out.append(exe)
     return out
