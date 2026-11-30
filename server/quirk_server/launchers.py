@@ -292,9 +292,13 @@ _LUNAR_MANAGED = re.compile(r"\\\.lunarclient\\offline\\[^\\]+\\(?:natives\\[^\\
                             r"|(?:lunar|genesis|common|modern)[^\\]*\.jar|[^\\]*natives[^\\]*\.zip|ul-[^\\]*\.zip)$")
 
 
+#: Lunar's Fabric shim: a fresh %TEMP%\lunar-fabric-shim-<random>\ per launch.
+_LUNAR_SHIM = re.compile(r"\\temp\\lunar-fabric-shim-[0-9a-z]{4,12}\\[^\\]+\.jar$")
+
+
 def is_transient_launcher_file(path: str | None) -> bool:
     low = _norm(path)
-    if _MODRINTH_TEMP_AGENT.search(low) or _LUNAR_MANAGED.search(low):
+    if _MODRINTH_TEMP_AGENT.search(low) or _LUNAR_MANAGED.search(low) or _LUNAR_SHIM.search(low):
         return True
     if _LUNAR_ICHOR.match(low.rsplit("\\", 1)[-1]) and ("\\.lunarclient\\" in low or "\\temp\\" in low):
         return True

@@ -12,7 +12,9 @@ Only traces that can be tied to this server count as the scanner:
 * ``quirk-<PIN>.exe`` (also ``quirk-<PIN> (1).exe``) and its prefetch file
   ``QUIRK-<PIN>.EXE-XXXXXXXX.pf`` when this server issued that PIN;
 * the probe library names and folders the agent reported in ``jvm_probe``;
-* the agent log ``quirk-agent.log``.
+* the agent log ``quirk-agent.log``;
+* a plain ``quirk.exe`` (a renamed download) only where the trace carries a
+  size and it is exactly the size of a scanner build this server served.
 
 A cheat that renames itself to ``quirk-ABCDEF.exe`` with a PIN this server
 never issued stays visible.
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
     from ..db import Database
 
 _EXE = re.compile(r"^quirk-([0-9a-z]{6})(?: ?\(\d+\))?\.exe$")
+_PLAIN_EXE = re.compile(r"^quirk(?: ?\(\d+\))?\.exe$")
 _PF = re.compile(r"^quirk-([0-9a-z]{6})\.exe-[0-9a-f]{8}\.pf$")
 #: Suffixes MuiCache appends to executable paths in value names.
 _VALUE_SUFFIXES = (".friendlyappname", ".applicationcompany")
@@ -54,6 +57,8 @@ class SelfIdentity:
         self.paths: set[str] = set()
         self.names: set[str] = {LOG_NAME}
         self.dirs: set[str] = set()
+        #: sizes of every scanner build this server handed out
+        self.sizes: set[int] = {r["exe_size"] for r in db.query("SELECT DISTINCT exe_size FROM downloads")}
         row = db.query_one("SELECT agent_pid FROM sessions WHERE pin_id = ? AND agent_pid IS NOT NULL ORDER BY rowid DESC LIMIT 1", (pin_id,))
         pid = row["agent_pid"] if row else None
         for p in (processes or {}).get("processes") or []:
@@ -90,6 +95,14 @@ class SelfIdentity:
         m = _EXE.match(base) or _PF.match(base)
         return bool(m) and self._issued(m.group(1))
 
+    def is_self_item(self, item: dict) -> bool:
+        if any(self.is_self(item.get(k)) for k in IDENTITY_KEYS):
+            return True
+        size = item.get("size")
+        if not isinstance(size, int) or size not in self.sizes:
+            return False
+        return any(isinstance(item.get(k), str) and _PLAIN_EXE.match(_base(_norm(item[k]))) for k in IDENTITY_KEYS)
+
     def strip(self, obj: Any) -> Any:
         """A copy of ``obj`` without list items that name the scanner."""
         if isinstance(obj, dict):
@@ -99,7 +112,7 @@ class SelfIdentity:
             for item in obj:
                 if isinstance(item, str) and self.is_self(item):
                     continue
-                if isinstance(item, dict) and any(self.is_self(item.get(k)) for k in IDENTITY_KEYS):
+                if isinstance(item, dict) and self.is_self_item(item):
                     continue
                 out.append(self.strip(item))
             return out

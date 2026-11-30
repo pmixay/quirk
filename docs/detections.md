@@ -218,6 +218,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Check | Level |
 |---|---|
 | Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted (more than 7 days before T0: inactive threat) | detect |
+| A jar, exe or dll Java ran was wiped: deleted, written again and deleted within 5 seconds, as Doomsday's self-destruct does (without a Java run: warning; older than 7 days: inactive) | detect |
 | Executables/archives/mods deleted in the window (user folders, game folders, Recycle Bin, other drives; not updater/installer cleanup in Program Files, AppData or temp); ≥ 3 `.pf` deleted in the window; journal recreated in the window | detect |
 | Journal turned off on the system drive (`ERROR_JOURNAL_NOT_ACTIVE` 1179 or a deletion in progress) | detect |
 | Mods deleted while Minecraft ran | warning |

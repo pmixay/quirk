@@ -4,12 +4,14 @@ from collections import defaultdict
 
 from .. import launchers
 from ..report import StageReport
-from .common import RECENT, Anchors, filetime_to_unix, fmt_ts, mods_dir, relevant_deletion
+from .common import RECENT, Anchors, Volumes, filetime_to_unix, fmt_ts, mods_dir, relevant_deletion
 from .context import AnalysisContext
 from .names import extension, match_exec_name
-from .prefetch import pf_exe_part
+from .prefetch import java_references, pf_exe_part
 
 DELETED_RECENT = f"deleted {RECENT}"
+#: Files whose wipe-and-delete is reported.
+_WIPE_EXT = (".jar", ".exe", ".dll")
 DELETED_UNKNOWN = f"deleted {RECENT}, folder unknown"
 #: Without a folder only these count (an updater rarely deletes them).
 _UNKNOWN_FOLDER_EXT = (".jar", ".exe")
@@ -36,6 +38,15 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     deleted_rows: list[list] = []
     rename_rows: list[list] = []
     total = 0
+    seen_deletes: set[tuple[str, str]] = set()
+    history: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+    downloaded: set[str] = set()
+    # where a file whose folder is gone used to be: Java's prefetch remembers
+    # the full paths of what it loaded
+    known_paths: dict[str, list[str]] = defaultdict(list)
+    known_paths_all = java_references(ctx.stage_raw("prefetch"), Volumes(ctx))
+    for ref in known_paths_all:
+        known_paths[ref.rsplit("\\", 1)[-1].lower()].append(ref)
     for vol in raw.get("volumes") or []:
         name = vol.get("volume") or "?"
         recs = [r for r in vol.get("records") or [] if isinstance(r, dict)]
@@ -69,6 +80,15 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             path = f"{r.get('parent') or ''}\\{fname}" if r.get("parent") else fname
             ext = extension(fname)
             during = ts >= a.since
+            if r.get("parent") and ext in _WIPE_EXT:
+                key = path.lower()
+                prev = olds.get(r.get("file_ref") or 0) if _has(reasons, "rename_new") else None
+                if prev and (prev.get("name") or "").lower().endswith(".crdownload"):
+                    downloaded.add(key)  # a finished browser download
+                if _has(reasons, "delete"):
+                    history[key].append((ts, "delete", path))
+                elif _has(reasons, "create"):
+                    history[key].append((ts, "create", path))
             if _has(reasons, "rename_old"):
                 olds[r.get("file_ref") or 0] = r
             if _has(reasons, "rename_new"):
@@ -97,7 +117,14 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                         pf_deleted_recent += 1
                 elif ext in _INTERESTING_EXT:
                     note = ""
-                    if not hits and launchers.is_transient_launcher_record(fname, r.get("parent")):
+                    if "\\" not in path and known_paths.get(fname.lower()):
+                        cands = known_paths[fname.lower()]
+                        if all(launchers.is_transient_launcher_file(c) for c in cands):
+                            path = cands[0]  # e.g. Lunar's Fabric shim folder, removed with its folder
+                        elif len(set(c.lower() for c in cands)) == 1:
+                            path = cands[0]
+                    if not hits and (launchers.is_transient_launcher_record(fname, r.get("parent"))
+                                     or ("\\" in path and launchers.is_transient_launcher_file(path))):
                         # Modrinth's theseus.jar / extracted natives: the
                         # launcher deletes them when the game exits.
                         note = "per-launch launcher file"
@@ -107,10 +134,27 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                         note = DELETED_UNKNOWN
                     elif a.java_start and ts >= a.java_start and ext == ".jar" and mods_dir(path):
                         note = "mod deleted while Minecraft was running"
-                    deleted_rows.append([fmt_ts(ts), path, note])
+                    if (fmt_ts(ts), path.lower()) not in seen_deletes:  # the journal can hold the same delete twice
+                        seen_deletes.add((fmt_ts(ts), path.lower()))
+                        deleted_rows.append([fmt_ts(ts), path, note])
         if pf_deleted_recent >= 3:
             rep.add("detect", f"Prefetch files deleted {RECENT}", f"{pf_deleted_recent} .pf files on {name}.", "tamper")
         rep.stat(f"Journal {name}", f"{len(recs)} records" + (f", oldest {fmt_ts(oldest)}" if oldest else ""))
+
+    # Self-destruct: a file deleted, written again and deleted within seconds
+    # (its content overwritten before it goes), as Doomsday's loader does.
+    java_ran = {k.lower() for k in known_paths_all}
+    for key, ev in history.items():
+        for i in range(len(ev) - 2):
+            (t1, k1, p), (_, k2, _), (t3, k3, _) = ev[i], ev[i + 1], ev[i + 2]
+            if (k1, k2, k3) == ("delete", "create", "delete") and t3 - t1 <= 5:
+                ran = key in java_ran
+                how = "downloaded, " if key in downloaded else ""
+                rep.add("detect" if ran else "warning", "File wiped and deleted" + (" after Java ran it" if ran else ""),
+                        f"{p} at {fmt_ts(t3)} UTC: {how}{'run with Java, ' if ran else ''}then deleted, written again and deleted "
+                        "within seconds. Self-destructing loaders overwrite their file this way before removing it.", "tamper",
+                        a.stale(t3))
+                break
 
     during_deletes = [r for r in deleted_rows if r[2] == DELETED_RECENT]
     if during_deletes:

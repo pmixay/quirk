@@ -38,6 +38,14 @@ Lunar game it was injected into. The jar itself is not stored in the repository.
 - In the Lunar process, the heap holds Lunar's own anti-cheat blocklist. It contains `doomsdayclient.com`, the
   published Doomsday strings and dozens of other clients' names. String hits there are no evidence.
 
+## After the self-destruct
+
+A second real scan, taken after Doomsday's self-destruct, still showed:
+- its 1678 classes, loaded by the hidden class loader (classes stay in memory until the game closes);
+- the random-named download jars in Java's prefetch references;
+- the journal: Chrome finished the download (`.crdownload` renamed to `hz6ur9su6bm.jar`). Three minutes later the jar
+  was deleted, created and deleted again within the same second.
+
 ## Checks that catch it
 
 | Trace | Check |
@@ -49,5 +57,7 @@ Lunar game it was injected into. The jar itself is not stored in the repository.
 | Loader jar uploaded or scanned in the panel | Deep analysis: `net/java/` rule and "encrypted client behind every loader's entry point", detect |
 | `doomsday` cache folder in the game folder, the game's working directory or next to a jar Java ran | Traced files: detect |
 | Jar run with Java and deleted | Traced files: warning, and the journal's deletion rules when it happened in the window |
+| Random download names (`1UB37IN.jar`, `HZ6UR9SU6BM.jar`) run with Java | Prefetch: detect for two or more |
+| Self-destruct: the jar deleted, written again and deleted within a second, minutes after Chrome finished downloading it | Journal: "File wiped and deleted after Java ran it", detect |
 | Native code mapped through JNA | Memory: threads started in unbacked memory, PE headers or API strings in private executable memory (only when it leaves such traces) |
 | Its cloud traffic | Not visible by name: it connects to raw IP addresses, so the DNS cache does not show it |

@@ -92,7 +92,7 @@ def _trusted_client(name: str, *paths: str | None) -> bool:
 
 _HIDDEN_NAME = re.compile(r"[./]0x[0-9a-fA-F]{6,}$")
 #: Classes Lunar's loader generates into game and mod packages.
-_CLIENT_GENERATED = re.compile(r"\$Anonymous\$[0-9a-f]{32}$")
+_CLIENT_GENERATED = re.compile(r"\$[A-Za-z_]+\$[0-9a-f]{32}$")
 #: Unicode categories that never appear in hand-written Java names: controls,
 #: format characters, private use, unassigned, spaces and symbols.
 _ODD_CATEGORIES = ("Cc", "Cf", "Co", "Cn", "Cs", "Zs", "Zl", "Zp", "Sm", "So", "Sk", "Sc")
@@ -305,9 +305,13 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
                for c in p.get("classes") or [] if _obfuscated_name(f"{p.get('name')}.{c}")]
         hidden_loaders = sorted({row[2] for row in suspicious_mem if _HIDDEN_NAME.search(row[2])})
         if hidden_loaders:
+            by_hidden = [row for row in suspicious_mem if row[2] in hidden_loaders]
+            n_hidden = sum(row[1] for row in by_hidden)
+            top_hidden = ", ".join(f"{_printable(row[0])} ({row[1]})" for row in by_hidden[:4])
             rep.add("detect", "Classes defined from memory by a hidden class loader",
-                    f"{label}: {total} classes ({top}) loaded by {_printable(hidden_loaders[0])}, a class loader that is itself a hidden "
-                    "class. Nothing legit hides its class loader; injected clients (Doomsday) load their code this way.", "memory_classes")
+                    f"{label}: {n_hidden} classes ({top_hidden}) loaded by {_printable(hidden_loaders[0])}, a class loader that is itself "
+                    "a hidden class. Nothing legit hides its class loader; injected clients (Doomsday) load their code this way.",
+                    "memory_classes")
         elif len(obf) >= 5:
             rep.add("detect", "Classes defined from memory with obfuscated names",
                     f"{label}: {total} classes ({top}), {len(obf)} named with characters no compiler produces, "
@@ -469,7 +473,10 @@ def _hiding(rep: StageReport, label: str, r: dict, packages: list[dict], loader_
     # (Lunar's expression classes, Ixeris): the jar itself is scanned. With no jar
     # behind the package it came from injected code.
     jar_pkgs = {(p.get("name") or "", p.get("loader")) for p in packages if p.get("source") is not None}
-    all_hidden = [c for c in r.get("hidden_classes") or [] if isinstance(c, dict) and not _generated(c.get("name") or "")]
+    loader_classes = {(l.get("class_name") or "") for l in r.get("loaders") or [] if isinstance(l, dict) and l.get("classes")}
+    # hidden class loaders are judged with the classes they defined (memory classes)
+    all_hidden = [c for c in r.get("hidden_classes") or []
+                  if isinstance(c, dict) and not _generated(c.get("name") or "") and (c.get("name") or "") not in loader_classes]
     hidden = [c for c in all_hidden
               if (_hidden_base(c.get("name") or "").rsplit(".", 1)[0] if "." in _hidden_base(c.get("name") or "") else "", c.get("loader"))
               not in jar_pkgs]

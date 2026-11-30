@@ -249,3 +249,99 @@ def test_cache_folder_is_looked_for_in_working_directories(ctx):
     assert "c:\\users\\steve\\.lunarclient\\offline\\multiver\\doomsday" in paths
     assert "c:\\users\\steve\\downloads\\doomsday" in paths
     assert "c:\\users\\steve\\appdata\\roaming\\.minecraft\\doomsday" in paths
+
+
+# -- after the self-destruct (from a real scan) ----------------------------------------
+
+
+def _usn(*recs) -> dict:
+    return {"volumes": [{"volume": "C:", "journal_id": 0, "records": list(recs)}]}
+
+
+def _r(ts: int, name: str, parent: str | None, reasons: list[str], ref: int = 7) -> dict:
+    return {"time_unix": ts, "name": name, "parent": parent, "reasons": reasons, "file_ref": ref}
+
+
+def _java_ran(ctx, *paths: str) -> None:
+    ctx.db.execute("INSERT INTO results (pin_id, task_id, kind, received_at, raw) VALUES (?, 9, 'prefetch', 0, ?)",
+                   (ctx.pin_id, pack_raw({"files": [{"file_name": "JAVAW.EXE-F500EE52.pf", "exe_name": "JAVAW.EXE",
+                                                     "references": list(paths)}]})))
+    ctx._cache.pop("prefetch", None)
+
+
+def test_self_destruct_wipe_of_a_jar_java_ran(ctx):
+    from quirk_server.analysis import usn
+
+    t = int(__import__("time").time()) - 60
+    dl = "C:\\Users\\pk020\\Downloads"
+    _java_ran(ctx, f"{dl}\\HZ6UR9SU6BM.JAR")
+    rep = usn.analyze(_usn(
+        _r(t - 180, "Не подтвержден 717814.crdownload", dl, ["rename_old"], 5),
+        _r(t - 180, "hz6ur9su6bm.jar", dl, ["rename_new", "close"], 5),
+        _r(t, "hz6ur9su6bm.jar", dl, ["delete", "close"]),
+        _r(t, "hz6ur9su6bm.jar", dl, ["create", "close"]),
+        _r(t, "hz6ur9su6bm.jar", dl, ["delete", "close"]),
+    ), ctx)
+    d = [f for f in rep.findings if f.title.startswith("File wiped")]
+    assert [(f.severity, f.title) for f in d] == [("detect", "File wiped and deleted after Java ran it")]
+    assert "downloaded, run with Java" in d[0].detail
+    # the same delete twice is one row
+    rows = next(t for t in rep.tables if t.title.startswith("Deleted")).rows
+    assert len([r for r in rows if r[1].lower().endswith("hz6ur9su6bm.jar")]) == 1
+
+
+def test_wipe_without_java_is_a_warning_and_plain_delete_is_not_a_wipe(ctx):
+    from quirk_server.analysis import usn
+
+    t = int(__import__("time").time()) - 60
+    dl = "C:\\Users\\pk020\\Downloads"
+    rep = usn.analyze(_usn(_r(t, "tool.exe", dl, ["delete"]), _r(t + 1, "tool.exe", dl, ["create"]),
+                           _r(t + 2, "tool.exe", dl, ["delete"]), _r(t, "other.jar", dl, ["delete"])), ctx)
+    assert [(f.severity, f.title) for f in rep.findings if f.title.startswith("File wiped")] == [("warning", "File wiped and deleted")]
+    # a re-download much later is not a wipe
+    rep = usn.analyze(_usn(_r(t, "a.jar", dl, ["delete"]), _r(t + 60, "a.jar", dl, ["create"]), _r(t + 120, "a.jar", dl, ["delete"])), ctx)
+    assert not [f for f in rep.findings if f.title.startswith("File wiped")]
+
+
+def test_lunar_shim_jar_deleted_with_its_folder(ctx):
+    """Lunar's Fabric shim unpacks into %TEMP%\\lunar-fabric-shim-<random>\\ and removes it:
+    the journal has no folder, Java's prefetch knows where it was."""
+    from quirk_server.analysis import traces, usn
+
+    shim = "C:\\Users\\pk020\\AppData\\Local\\Temp\\LUNAR-FABRIC-SHIM-XUA96D\\MIXINEXTRAS-0.5.5.JAR"
+    _java_ran(ctx, shim)
+    t = int(__import__("time").time()) - 60
+    rep = usn.analyze(_usn(_r(t, "mixinextras-0.5.5.jar", None, ["delete", "close"])), ctx)
+    assert not [f for f in rep.findings if f.severity in ("warning", "detect")]
+    rep = traces.analyze({"entries": [{"path": shim, "exists": False}]}, ctx)
+    assert not [f for f in rep.findings if f.severity in ("warning", "detect")]
+
+
+def test_renamed_scanner_download_is_recognised_by_its_exact_size(ctx):
+    ctx.db.execute("INSERT INTO pins (pin, note, created_by, created_at, expires_at, status) VALUES ('BBBBBB', '', NULL, 0, 0, 'finished')")
+    ctx.db.execute("INSERT INTO downloads (pin_id, token_hash, exe_sha256, exe_size, challenges, ip, user_agent, created_at) "
+                   "VALUES ((SELECT id FROM pins WHERE pin = 'BBBBBB'), 'x', '', 6848000, '[]', '', '', 0)")
+    from quirk_server.analysis.selfid import SelfIdentity
+
+    me = SelfIdentity(ctx.db, ctx.pin_id, None, None)
+    assert me.is_self_item({"original_path": "C:\\Users\\a\\Downloads\\quirk.exe", "size": 6848000})
+    assert me.is_self_item({"original_path": "C:\\Users\\a\\Downloads\\quirk (2).exe", "size": 6848000})
+    assert not me.is_self_item({"original_path": "C:\\Users\\a\\Downloads\\quirk.exe", "size": 4_000_000})  # another file
+    assert not me.is_self_item({"path": "C:\\Users\\a\\Downloads\\quirk.exe"})  # no size: stays visible
+    assert not me.is_self_item({"original_path": "C:\\Users\\a\\Downloads\\loader.exe", "size": 6848000})
+
+
+def test_hidden_loader_detect_counts_only_its_own_classes(ctx):
+    r = probe_report()
+    r["sources"].append("file:/C:/Users/steve/.lunarclient/offline/multiver/genesis-0.1.0-SNAPSHOT-all.jar")
+    r["loaders"].append({"id": 2, "class_name": "com.moonsworth.lunar.genesis.e", "classes": 20, "source": 1})
+    r["loaders"].append({"id": 3, "class_name": "\x1d\x1c\x0ed.\x1e2\r.0x00000272ad5c1800", "classes": 1678})
+    r["packages"].append({"name": "net.minecraft", "loader": 2, "source": None,
+                          "classes": ["class_338$Anonymous$2f2463181dac35acb3668aef33257091", "class_630$a$d5e7d6a096513432b1d43fb7ca97d5b2"]})
+    r["packages"].append({"name": "\x1d\x1c\x0ed", "loader": 3, "source": None, "classes": [f"\x1d{i}\x0f" for i in range(1678)]})
+    r["hidden_classes"] = [{"name": "\x1d\x1c\x0ed.\x1e2\r.0x00000272ad5c1800", "loader": 3}]
+    rep = run_probe(ctx, r)
+    d = [f for f in rep.findings if f.severity == "detect"]
+    assert [f.title for f in d] == ["Classes defined from memory by a hidden class loader"]
+    assert "1678 classes" in d[0].detail and "net.minecraft" not in d[0].detail
+    assert not [f for f in rep.findings if f.title == "Hidden classes that are not lambdas"]  # the loader itself, already reported
