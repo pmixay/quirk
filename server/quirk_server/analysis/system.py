@@ -21,7 +21,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         rep.add("info", "SeDebugPrivilege unavailable", "Some protected processes could not be inspected.")
     if a.boot and a.boot > a.since:
         rep.add("warning", f"PC was restarted {RECENT}",
-                f"Boot at {fmt_ts(a.boot)} UTC. A restart wipes memory-only evidence. {a.window_note()}", "tamper")
+                f"Boot at {fmt_ts(a.boot)} UTC. A restart wipes memory-only evidence.", "tamper")
     elif uptime and uptime < 600:
         rep.add("info", "PC was restarted shortly before the scan", f"Uptime {uptime // 60} min.")
     parent = (raw.get("parent_name") or "").lower()

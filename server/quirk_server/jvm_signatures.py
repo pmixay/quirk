@@ -46,15 +46,18 @@ GENERATED_CLASS_MARKERS: tuple[str, ...] = (
     "org.codehaus.groovy.runtime.callsite", "groovy.lang.", "$$FastClassBy", "$$EnhancerBy",
 )
 
-#: Namespaces of clients that load their own code from encrypted bundles
-#: (no jar behind the classes) and are not cheats. Their memory-defined
-#: classes are context only. Kept narrow on purpose; see docs/launchers.md.
-TRUSTED_CLIENT_NAMESPACES: tuple[str, ...] = (
-    "com.moonsworth.",  # Lunar Client
-    "net.labymod.",  # LabyMod
-    "net.badlion.",  # Badlion Client
-    "net.digitalingot.",  # Feather Client
-)
+#: Legit clients that load their own code from bundles (no jar behind some
+#: classes) and mention cheat names in their own code (anti-cheat, compat
+#: lists). Trusted only when the class's jar, or for memory-defined classes
+#: the loader's jar, sits in that client's install folder: a cheat that
+#: borrows the package name elsewhere is not trusted. Narrow on purpose;
+#: see docs/launchers.md.
+TRUSTED_CLIENTS: dict[str, tuple[str, ...]] = {
+    "com.moonsworth.": ("\\.lunarclient\\",),  # Lunar Client
+    "net.labymod.": ("\\labymod",),  # LabyMod
+    "net.badlion.": ("\\badlion",),  # Badlion Client
+    "net.digitalingot.": ("\\.feather\\", "\\feather\\"),  # Feather Client
+}
 
 #: Thread the probe itself attaches as.
 PROBE_THREAD = "quirk-probe"

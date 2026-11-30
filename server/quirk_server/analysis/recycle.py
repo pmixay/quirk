@@ -31,11 +31,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             rep.add("info", "Mod deleted to the Recycle Bin", f"{path}, {fmt_ts(ts)} UTC", "mods")
     if during:
         rep.add("detect", f"Executables/archives deleted {RECENT}",
-                f"{len(during)} item(s) moved to the Recycle Bin, e.g. {during[0]}. {a.window_note()}", "tamper")
+                f"{len(during)} item(s) moved to the Recycle Bin, e.g. {during[0]}.", "tamper")
     for sid, mtime in raw.get("bins") or []:
         if mtime and mtime >= a.since and not during:
             rep.add("warning", f"Recycle Bin changed {RECENT}",
-                    f"Folder of {sid} modified {fmt_ts(mtime)} UTC (emptied or files deleted). {a.window_note()}", "tamper")
+                    f"Folder of {sid} modified {fmt_ts(mtime)} UTC (emptied or files deleted).", "tamper")
 
     rep.table("Items (most recent first)", ["Original path", "Size", "Deleted (UTC)", "SID"],
               [[e.get("original_path"), e.get("size"), fmt_ts(e.get("deleted_unix")), e.get("sid")] for e in entries],

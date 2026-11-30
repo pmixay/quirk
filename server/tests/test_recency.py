@@ -48,7 +48,9 @@ def detects(rep) -> list[str]:
 def test_deletion_shortly_before_the_pin_is_detected(ctx):
     rep = usn.analyze(_usn([_rec("helper.exe", "C:\\Users\\Bob\\Downloads", T0 - 20 * 60)]), ctx)
     assert detects(rep) == ["Executables/archives/mods deleted shortly before or during the check"]
-    assert "window starts 30 min earlier" in rep.findings[0].detail
+    # every file with its full path and time, no boilerplate
+    assert rep.findings[0].detail.startswith("- C:\\Users\\Bob\\Downloads\\helper.exe at ")
+    assert "window" not in rep.findings[0].detail
 
 
 def test_deletion_before_the_window_is_not(ctx):

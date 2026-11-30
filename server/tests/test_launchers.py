@@ -506,8 +506,14 @@ def test_usn_per_launch_files_deleted_during_check(ctx):
     # The same names in an ordinary folder, or any other jar, still count.
     rep = usn.analyze(_usn_raw(_usn_rec("theseus.jar", f"{U}\\Downloads")), ctx)
     assert [f.title for f in rep.findings if f.severity == "detect"] == ["Executables/archives/mods deleted shortly before or during the check"]
+    # a jar whose folder was deleted with it: still reported, as a warning
     rep = usn.analyze(_usn_raw(_usn_rec("loader.jar", None)), ctx)
-    assert [f.title for f in rep.findings if f.severity == "detect"] == ["Executables/archives/mods deleted shortly before or during the check"]
+    assert [(f.severity, f.title) for f in rep.findings if f.severity != "info"] == [
+        ("warning", "Files deleted shortly before or during the check, folder unknown")]
+    assert "- loader.jar at " in rep.findings[0].detail
+    # Lunar's per-launch ichor jar (real false positive) is a launcher file
+    rep = usn.analyze(_usn_raw(_usn_rec("ichor-0.0.0.jar", None), _usn_rec("ichor-0.0.0.jar", f"{U}\\.lunarclient\\offline\\multiver")), ctx)
+    assert not [f for f in rep.findings if f.severity != "info"]
 
 
 # ---------------------------------------------------------------------------

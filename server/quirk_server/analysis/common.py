@@ -79,12 +79,6 @@ class Anchors:
             self.java_start = min(starts)
 
 
-    def window_note(self) -> str:
-        """Justification suffix explaining the recency window."""
-        return (f"PIN created {fmt_ts(self.t0)} UTC; the window starts {self.window_minutes} min earlier "
-                f"({fmt_ts(self.since)} UTC).")
-
-
 class Volumes:
     """Maps ``\\Device\\HarddiskVolumeN`` and prefetch ``\\VOLUME{...-SERIAL}``
     prefixes to drive letters using the agent's volume list."""
@@ -146,8 +140,8 @@ def relevant_deletion(path: str) -> bool:
     wherever they are."""
     low = path.lower().replace("/", "\\")
     if "\\" not in low:
-        # folder unknown (deleted with it): only jars count, updaters rarely delete those
-        return low.endswith(".jar")
+        # folder unknown (deleted with it): reported separately, as a warning
+        return False
     if "\\$recycle.bin\\" in low:
         return True
     if any(h in low for h in _GAME_HINTS):

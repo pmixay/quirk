@@ -45,7 +45,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 f"Oldest prefetch file created {fmt_ts(min(created))} UTC, boot at {fmt_ts(a.boot)} UTC.", "tamper")
     if created and max(created) and min(created) > a.since and len(files) >= 5:
         rep.add("detect", f"Prefetch folder was recreated {RECENT}",
-                f"Oldest prefetch file created {fmt_ts(min(created))} UTC. {a.window_note()}", "tamper")
+                f"Oldest prefetch file created {fmt_ts(min(created))} UTC.", "tamper")
 
     flagged: list[list] = []
     java_refs: list[list] = []

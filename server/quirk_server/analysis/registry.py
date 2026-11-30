@@ -92,7 +92,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             if ext in ("dll", ".dll") and names and written:
                 if written >= a.since:
                     rep.add("detect", f"A DLL was picked in a file dialog {RECENT}",
-                            f"Last selected {fmt_ts(written)} UTC: {names[0]}, injectors select DLLs this way. {a.window_note()}", "dll_dialog")
+                            f"Last selected {fmt_ts(written)} UTC: {names[0]}, injectors select DLLs this way.", "dll_dialog")
                 else:
                     rep.add("info", "A DLL was picked in a file dialog",
                             f"Last at {fmt_ts(written)} UTC ({names[0]}).", "dll_dialog")

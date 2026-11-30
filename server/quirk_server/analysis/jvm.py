@@ -36,6 +36,7 @@ from ..plan import java_processes, memory_signature_table
 from ..report import StageReport
 from .common import in_user_dir
 from .context import AnalysisContext
+from .memory import _looks_like_code
 from .names import match_exec_name
 
 _GAME_DIR_HINTS = ("\\.minecraft\\", "\\mods\\", "\\versions\\", "\\libraries\\", "\\instances\\", "\\profiles\\", ".lunarclient",
@@ -74,8 +75,13 @@ def _generated(name: str) -> bool:
     return any(m in name for m in js.GENERATED_CLASS_MARKERS)
 
 
-def _trusted_client(name: str) -> bool:
-    return any(name.startswith(n) for n in js.TRUSTED_CLIENT_NAMESPACES)
+def _trusted_client(name: str, *paths: str | None) -> bool:
+    """``name`` (class or package) belongs to a legit client and one of
+    ``paths`` (its jar, or its loader's jar) is inside that client's folder."""
+    for ns, folders in js.TRUSTED_CLIENTS.items():
+        if (name + ".").startswith(ns):
+            return any(any(f in (p or "").lower().replace("/", "\\") for f in folders) for p in paths)
+    return False
 
 
 def _module_key(simple: str) -> str | None:
@@ -127,6 +133,12 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         l = loaders.get(lid) or {}
         return l.get("class_name") or f"loader {lid}"
 
+    def source_of(idx) -> str:
+        return source_path(sources[idx]) if isinstance(idx, int) and 0 <= idx < len(sources) else ""
+
+    def loader_source(lid) -> str:
+        return source_of((loaders.get(lid) or {}).get("source"))
+
     def where(pkg: dict) -> str:
         src = pkg.get("source")
         loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else "no jar (defined from memory)"
@@ -176,16 +188,21 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         if (idx, pkg) in seen or pkg in flagged_pkgs:
             continue
         seen.add((idx, pkg))
-        internal_ref = "/" in s.pattern  # a real class reference, not a string literal
+        src = h.get("source")
+        jar = source_of(src)
+        if _trusted_client(cls, jar, loader_source(h.get("loader"))):
+            continue  # a legit client naming cheats in its own code; loaded cheat packages are still detected above
         dotted = s.pattern.replace("/", ".")
-        if cls.startswith(dotted) or internal_ref:
-            level = "detect"
+        context = h.get("context") or ""
+        if cls.startswith(dotted) or "/" in s.pattern or _looks_like_code(context, s.pattern):
+            level = s.code_severity or "detect"  # a class or package path: code
+        elif not jar:
+            level = s.code_severity or s.severity  # cheat word inside a class defined from memory
         else:
-            level = s.code_severity or s.severity
+            level = s.severity  # a plain word in a string literal, as in the memory scan
         if level == "info":
             continue
-        src = h.get("source")
-        loc = source_path(sources[src]) if isinstance(src, int) and 0 <= src < len(sources) else "no jar (defined from memory)"
+        loc = jar or "no jar (defined from memory)"
         rep.add(level, f"{s.client} signature in a loaded class",
                 f"{label}: {cls} contains '{s.pattern}' ({h.get('context', '')[:120]}), from {loc}, loaded by {loader_name(h.get('loader'))}.",
                 "signature")
@@ -205,8 +222,9 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         lname = loader_name(lid)
         if jdk or lname in ("jdk.internal.reflect.DelegatingClassLoader", "sun.reflect.DelegatingClassLoader"):
             continue
-        memory_rows.append([name, len(classes), lname, ", ".join(classes[:6]), "yes" if running_note(name) else ""])
-    suspicious_mem = [row for row in memory_rows if not _trusted_client(row[0] + ".") and row[0] not in flagged_pkgs]
+        memory_rows.append([name, len(classes), lname, ", ".join(classes[:6]), "yes" if running_note(name) else "", loader_source(lid)])
+    suspicious_mem = [row for row in memory_rows if not _trusted_client(row[0], row[5]) and row[0] not in flagged_pkgs]
+    memory_rows = [row[:5] for row in memory_rows]
     if suspicious_mem:
         total = sum(row[1] for row in suspicious_mem)
         top = ", ".join(f"{row[0]} ({row[1]})" for row in suspicious_mem[:4])

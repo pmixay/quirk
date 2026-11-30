@@ -281,9 +281,15 @@ _NATIVE_DIRS = (
 _NATIVE_PREFIXES = ("lwjgl", "glfw", "openal", "jemalloc", "jinput", "jawt")
 
 
+#: Lunar Client's per-launch "ichor" jar (its launcher extracts and removes it).
+_LUNAR_ICHOR = re.compile(r"^ichor(-[0-9a-z.+_-]+)?\.jar$")
+
+
 def is_transient_launcher_file(path: str | None) -> bool:
     low = _norm(path)
     if _MODRINTH_TEMP_AGENT.search(low):
+        return True
+    if _LUNAR_ICHOR.match(low.rsplit("\\", 1)[-1]) and ("\\.lunarclient\\" in low or "\\temp\\" in low):
         return True
     base = low.rsplit("\\", 1)[-1]
     return base.endswith(".dll") and base.startswith(_NATIVE_PREFIXES) and any(d.search(low) for d in _NATIVE_DIRS)
@@ -296,7 +302,7 @@ def is_transient_launcher_record(name: str | None, parent: str | None) -> bool:
     if parent:
         return is_transient_launcher_file(f"{parent}\\{name or ''}")
     base = (name or "").lower()
-    return base == "theseus.jar" or (base.endswith(".dll") and base.startswith(_NATIVE_PREFIXES))
+    return base == "theseus.jar" or bool(_LUNAR_ICHOR.match(base)) or (base.endswith(".dll") and base.startswith(_NATIVE_PREFIXES))
 
 
 # ---------------------------------------------------------------------------

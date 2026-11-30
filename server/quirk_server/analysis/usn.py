@@ -10,6 +10,18 @@ from .names import extension, match_exec_name
 from .prefetch import pf_exe_part
 
 DELETED_RECENT = f"deleted {RECENT}"
+DELETED_UNKNOWN = f"deleted {RECENT}, folder unknown"
+#: Without a folder only these count (an updater rarely deletes them).
+_UNKNOWN_FOLDER_EXT = (".jar", ".exe")
+
+
+def _file_list(rows: list[list], limit: int = 10) -> str:
+    """One line per deleted file: full path (or name) and time."""
+    rows = sorted(rows, key=lambda r: r[0], reverse=True)
+    lines = [f"- {r[1]} at {r[0]} UTC" for r in rows[:limit]]
+    if len(rows) > limit:
+        lines.append(f"and {len(rows) - limit} more (see the table)")
+    return "\n".join(lines)
 _INTERESTING_EXT = (".jar", ".exe", ".dll", ".zip", ".rar", ".7z", ".bat", ".cmd", ".ps1", ".vbs")
 
 
@@ -36,7 +48,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         created = filetime_to_unix(vol.get("journal_id"))
         if created and created >= a.since and not (a.install and a.install >= a.since):
             rep.add("detect", f"USN journal on {name} was recreated {RECENT}",
-                    f"Journal ID corresponds to {fmt_ts(created)} UTC. {a.window_note()}", "tamper")
+                    f"Journal ID corresponds to {fmt_ts(created)} UTC.", "tamper")
         oldest = vol.get("oldest_record_unix")
 
         # Pair renames by file reference.
@@ -84,17 +96,22 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                         note = "per-launch launcher file"
                     elif during and relevant_deletion(path):
                         note = DELETED_RECENT
+                    elif during and "\\" not in path and ext in _UNKNOWN_FOLDER_EXT:
+                        note = DELETED_UNKNOWN
                     elif a.java_start and ts >= a.java_start and ext == ".jar" and mods_dir(path):
                         note = "mod deleted while Minecraft was running"
                     deleted_rows.append([fmt_ts(ts), path, note])
         if pf_deleted_recent >= 3:
-            rep.add("detect", f"Prefetch files deleted {RECENT}", f"{pf_deleted_recent} .pf files on {name}. {a.window_note()}", "tamper")
+            rep.add("detect", f"Prefetch files deleted {RECENT}", f"{pf_deleted_recent} .pf files on {name}.", "tamper")
         rep.stat(f"Journal {name}", f"{len(recs)} records" + (f", oldest {fmt_ts(oldest)}" if oldest else ""))
 
     during_deletes = [r for r in deleted_rows if r[2] == DELETED_RECENT]
     if during_deletes:
-        rep.add("detect", f"Executables/archives/mods deleted {RECENT}",
-                f"{len(during_deletes)} file(s), e.g. {during_deletes[0][1]}. {a.window_note()}", "tamper")
+        rep.add("detect", f"Executables/archives/mods deleted {RECENT}", _file_list(during_deletes), "tamper")
+    unknown_deletes = [r for r in deleted_rows if r[2] == DELETED_UNKNOWN]
+    if unknown_deletes:
+        rep.add("warning", f"Files deleted {RECENT}, folder unknown",
+                _file_list(unknown_deletes) + "\nThe folder was deleted too, so where the files were is not known.", "tamper")
     mod_deletes = [r for r in deleted_rows if r[2].startswith("mod deleted")]
     if mod_deletes:
         rep.add("warning", "Mods deleted while Minecraft was running",

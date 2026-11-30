@@ -76,10 +76,50 @@ def test_classes_defined_from_memory(ctx):
     assert by_level(rep, "warning") == ["Classes defined from memory, with no jar behind them"]
     # generated classes and trusted clients' bundles are not flagged
     r = report()
-    r["loaders"].append({"id": 2, "class_name": "com.moonsworth.lunar.genesis.Loader", "classes": 5})
+    r["sources"].append("file:/C:/Users/steve/.lunarclient/offline/multiver/genesis-0.1.0-SNAPSHOT-all.jar")
+    r["loaders"].append({"id": 2, "class_name": "com.moonsworth.lunar.genesis.Loader", "classes": 5, "source": 1})
     r["packages"].append({"name": "com.moonsworth.lunar.client", "loader": 2, "source": None, "classes": ["A", "B"]})
     r["packages"].append({"name": "jdk.proxy2", "loader": 1, "source": None, "classes": ["$Proxy12"]})
     assert not by_level(run(ctx, r), "warning")
+    # the same package name loaded by a loader from elsewhere is not trusted
+    r["sources"][1] = "file:/C:/Users/steve/Downloads/genesis.jar"
+    assert "Classes defined from memory, with no jar behind them" in by_level(run(ctx, r), "warning")
+
+
+def _sig(pattern: bytes) -> int:
+    return next(w for w, idx, p in memory_signature_table() if p == pattern)
+
+
+def test_lunar_naming_a_cheat_is_not_a_detection(ctx):
+    """Real false positive: Lunar's own mixins jar contains the word 'wurst'."""
+    r = report()
+    r["sources"].append("file:/C:/Users/pk020/.lunarclient/offline/multiver/lunar-fabric-mixins-0.1.0-SNAPSHOT-all.jar")
+    r["loaders"].append({"id": 2, "class_name": "com.moonsworth.lunar.genesis.c", "classes": 900, "source": 1})
+    r["packages"].append({"name": "com.moonsworth.a", "loader": 2, "source": 1, "classes": ["j"]})
+    r["hits"] = [{"signature": _sig(b"wurst"), "class": "com.moonsworth.a.j", "loader": 2, "source": 1, "context": "wurst"},
+                 {"signature": _sig(b"net/wurstclient"), "class": "com.moonsworth.a.j", "loader": 2, "source": 1, "context": "net/wurstclient/WurstClient"}]
+    rep = run(ctx, r)
+    assert not [f for f in rep.findings if f.severity != "info"], rep.findings
+
+
+def test_signature_strength_is_kept(ctx):
+    r = report()
+    r["sources"].append("file:/C:/Users/steve/AppData/Roaming/.minecraft/mods/fps.jar")
+    r["loaders"].append({"id": 2, "class_name": "a.Inj", "classes": 1})
+    r["packages"].append({"name": "com.fps", "loader": 1, "source": 1, "classes": ["A", "B"]})
+    r["packages"].append({"name": "x", "loader": 2, "source": None, "classes": ["Y"]})
+    r["hits"] = [
+        # a cheat package path in a mod's class: detect
+        {"signature": _sig(b"net/wurstclient"), "class": "com.fps.A", "loader": 1, "source": 1, "context": "net/wurstclient/hacks/Flight"},
+        # a cheat word inside a class defined from memory: detect
+        {"signature": _sig(b"wurst"), "class": "x.Y", "loader": 2, "source": None, "context": "wurst"},
+        # a plain word in a mod's string literal (bratwurst mod): the memory scan's plain level (info)
+        {"signature": _sig(b"wurst"), "class": "com.fps.B", "loader": 1, "source": 1, "context": "bratwurst"},
+    ]
+    rep = run(ctx, r)
+    details = [f.detail for f in rep.findings if f.severity == "detect" and f.title == "Wurst signature in a loaded class"]
+    assert any("com.fps.A" in d for d in details) and any("x.Y" in d for d in details)
+    assert not any("com.fps.B" in d for d in details)
 
 
 def test_cheat_modules_and_signature_in_a_jar(ctx):
