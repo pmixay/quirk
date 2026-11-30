@@ -90,6 +90,7 @@ enum Action {
 #[derive(Clone, Debug)]
 struct Problem {
     icon: IconKind,
+    glyph: Glyph,
     title: String,
     text: String,
     action: Action,
@@ -97,7 +98,12 @@ struct Problem {
 
 impl Problem {
     fn new(icon: IconKind, title: &str, text: impl Into<String>, action: Action) -> Self {
-        Self { icon, title: title.into(), text: text.into(), action }
+        Self { icon, glyph: icon.default_glyph(), title: title.into(), text: text.into(), action }
+    }
+
+    fn glyph(mut self, glyph: Glyph) -> Self {
+        self.glyph = glyph;
+        self
     }
 }
 
@@ -337,7 +343,7 @@ fn not_elevated(extra: &str) -> Problem {
     if !extra.is_empty() {
         text = format!("{extra} {text}");
     }
-    Problem::new(IconKind::Warning, "Administrator rights required", text, Action::RestartAdmin)
+    Problem::new(IconKind::Warning, "Administrator rights required", text, Action::RestartAdmin).glyph(Glyph::Shield)
 }
 
 /// Resolves the configuration (optionally with a PIN typed by the player)
@@ -384,13 +390,15 @@ fn begin(entered_pin: Option<String>) {
             "This copy of quirk is damaged",
             "Download the scanner again from your moderator's website with your code.",
             Action::None,
-        )),
+        )
+        .glyph(Glyph::Download)),
         Err(ConfigError::WrongPin) => show_problem(Problem::new(
             IconKind::Error,
             "This copy belongs to another code",
             "Download the scanner again from your moderator's website with your code.",
             Action::None,
-        )),
+        )
+        .glyph(Glyph::Download)),
     }
 }
 
@@ -450,26 +458,29 @@ fn finish(result: Result<ScanEnd, ScanError>) {
                 // (bad / used / expired PIN, or a copy not downloaded with a
                 // code).
                 let action = if s.pin_from_entry && !s.close_requested { Action::EnterPin } else { Action::None };
-                Some(Problem::new(IconKind::Error, "The server refused this scan", reason, action))
+                Some(Problem::new(IconKind::Error, "The server refused this scan", reason, action).glyph(Glyph::Cross))
             }
             Err(ScanError::Unreachable(_)) => Some(Problem::new(
                 IconKind::Warning,
                 "Can't reach the check server",
                 format!("{host} is not responding. Check your internet connection or try again later."),
                 Action::Retry,
-            )),
+            )
+            .glyph(Glyph::Offline)),
             Err(ScanError::ConnectionLost(_)) => Some(Problem::new(
                 IconKind::Error,
                 "Connection lost",
                 "The check could not be finished. Your moderator can see what was sent so far. Tell them what happened.",
                 Action::None,
-            )),
+            )
+            .glyph(Glyph::Offline)),
             Err(ScanError::Identity) => Some(Problem::new(
                 IconKind::Error,
                 "This copy doesn't match the server",
                 "Download the scanner again from your moderator's website with your code.",
                 Action::None,
-            )),
+            )
+            .glyph(Glyph::Download)),
             Err(ScanError::Server(e)) => Some(Problem::new(
                 IconKind::Error,
                 "The server reported a problem",
@@ -1214,7 +1225,7 @@ unsafe fn draw_frame(hdc: gdi::HDC, client: &RECT, dpi: u32, f: &Fonts, logo: wm
 unsafe fn draw_notices(hdc: gdi::HDC, dpi: u32, f: &Fonts, notices: &[String]) {
     let Some(first) = notices.first() else { return };
     let (cx, cy, d) = (sc(56, dpi), sc(281, dpi), sc(24, dpi));
-    status_icon(hdc, cx, cy, d, IconKind::Warning);
+    status_icon(hdc, cx, cy, d, IconKind::Warning, Glyph::Exclaim);
     text(hdc, first, &rect(76, 266, 362, 296, dpi), f.body_bold, AMBER_TEXT, LINE);
 }
 
@@ -1233,7 +1244,7 @@ unsafe fn draw_ident(hdc: gdi::HDC, dpi: u32, f: &Fonts, pin: &str) {
 
 /// Result / problem screen: round icon, title, explanation.
 unsafe fn draw_message(hdc: gdi::HDC, dpi: u32, f: &Fonts, p: &Problem) {
-    status_icon(hdc, sc(76, dpi), sc(132, dpi), sc(56, dpi), p.icon);
+    status_icon(hdc, sc(76, dpi), sc(132, dpi), sc(56, dpi), p.icon, p.glyph);
     let (left, right) = (sc(124, dpi), sc(516, dpi));
     let top = sc(102, dpi);
     let title_h = text_height(hdc, &p.title, right - left, f.title).max(sc(26, dpi));

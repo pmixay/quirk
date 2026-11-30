@@ -257,24 +257,51 @@ pub fn line_height(font: gdi::HFONT) -> i32 {
     }
 }
 
-/// What a status icon means; picks its colour and glyph.
+/// What a status icon means; picks its colour (and the default glyph).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {
-    /// Red circle, "!".
+    /// Red circle.
     Error,
-    /// Amber circle, "!".
+    /// Amber circle.
     Warning,
-    /// Aqua circle, "i".
+    /// Accent circle.
     Info,
-    /// Green circle, check mark.
+    /// Green circle.
     Success,
 }
 
-/// Large round status icon centred on (`cx`, `cy`) with diameter `d`.
+/// Symbol drawn inside a status circle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Glyph {
+    Exclaim,
+    Info,
+    Check,
+    Cross,
+    /// Administrator rights.
+    Shield,
+    /// Download the scanner again.
+    Download,
+    /// No connection to the server.
+    Offline,
+}
+
+impl IconKind {
+    pub fn default_glyph(self) -> Glyph {
+        match self {
+            IconKind::Error | IconKind::Warning => Glyph::Exclaim,
+            IconKind::Info => Glyph::Info,
+            IconKind::Success => Glyph::Check,
+        }
+    }
+}
+
+/// Large round status icon centred on (`cx`, `cy`) with diameter `d`:
+/// a flat coloured circle with `glyph` drawn in round-capped strokes.
 ///
 /// # Safety
 /// `hdc` must be a valid device context.
-pub unsafe fn status_icon(hdc: gdi::HDC, cx: i32, cy: i32, d: i32, kind: IconKind) {
+pub unsafe fn status_icon(hdc: gdi::HDC, cx: i32, cy: i32, d: i32, kind: IconKind, glyph: Glyph) {
+    use windows_sys::Win32::Foundation::POINT;
     let (bg, fg) = match kind {
         IconKind::Error => (RED, WHITE),
         IconKind::Warning => (AMBER, WHITE),
@@ -291,34 +318,61 @@ pub unsafe fn status_icon(hdc: gdi::HDC, cx: i32, cy: i32, d: i32, kind: IconKin
     gdi::DeleteObject(brush as gdi::HGDIOBJ);
 
     let u = |f: f32| (d as f32 * f).round() as i32;
+    let p = |x: f32, y: f32| POINT { x: cx + u(x), y: cy + u(y) };
     let bar = u(0.13).max(3);
     let dot = |y: i32| {
         let rr = RECT { left: cx - bar / 2 - 1, top: y - bar / 2 - 1, right: cx + bar / 2 + 1, bottom: y + bar / 2 + 1 };
         round_rect(hdc, &rr, bar, fg, None);
     };
-    match kind {
-        IconKind::Error | IconKind::Warning => {
-            let line = RECT { left: cx - bar / 2, top: cy - u(0.27), right: cx + bar / 2, bottom: cy + u(0.07) };
-            round_rect(hdc, &line, bar / 2, fg, None);
+    // Wide pens are round-capped and round-joined in GDI.
+    let with_pen = |width: i32, draw: &dyn Fn()| {
+        let pen = gdi::CreatePen(gdi::PS_SOLID, width, fg);
+        let old = gdi::SelectObject(hdc, pen as gdi::HGDIOBJ);
+        let old_b = gdi::SelectObject(hdc, gdi::GetStockObject(gdi::NULL_BRUSH));
+        draw();
+        gdi::SelectObject(hdc, old_b);
+        gdi::SelectObject(hdc, old);
+        gdi::DeleteObject(pen as gdi::HGDIOBJ);
+    };
+    let line = |pts: &[POINT]| {
+        gdi::Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+    };
+    match glyph {
+        Glyph::Exclaim => {
+            let l = RECT { left: cx - bar / 2, top: cy - u(0.27), right: cx + bar / 2, bottom: cy + u(0.07) };
+            round_rect(hdc, &l, bar / 2, fg, None);
             dot(cy + u(0.22));
         }
-        IconKind::Info => {
+        Glyph::Info => {
             dot(cy - u(0.22));
-            let line = RECT { left: cx - bar / 2, top: cy - u(0.07), right: cx + bar / 2, bottom: cy + u(0.27) };
-            round_rect(hdc, &line, bar / 2, fg, None);
+            let l = RECT { left: cx - bar / 2, top: cy - u(0.07), right: cx + bar / 2, bottom: cy + u(0.27) };
+            round_rect(hdc, &l, bar / 2, fg, None);
         }
-        IconKind::Success => {
-            // Wide pens are round-capped and round-joined in GDI.
-            let pen = gdi::CreatePen(gdi::PS_SOLID, bar, fg);
-            let old = gdi::SelectObject(hdc, pen as gdi::HGDIOBJ);
-            let pts = [
-                windows_sys::Win32::Foundation::POINT { x: cx - u(0.22), y: cy + u(0.01) },
-                windows_sys::Win32::Foundation::POINT { x: cx - u(0.06), y: cy + u(0.17) },
-                windows_sys::Win32::Foundation::POINT { x: cx + u(0.23), y: cy - u(0.15) },
-            ];
-            gdi::Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-            gdi::SelectObject(hdc, old);
-            gdi::DeleteObject(pen as gdi::HGDIOBJ);
-        }
+        Glyph::Check => with_pen(bar, &|| line(&[p(-0.22, 0.01), p(-0.06, 0.17), p(0.23, -0.15)])),
+        Glyph::Cross => with_pen(bar, &|| {
+            line(&[p(-0.17, -0.17), p(0.17, 0.17)]);
+            line(&[p(0.17, -0.17), p(-0.17, 0.17)]);
+        }),
+        Glyph::Shield => with_pen(u(0.09).max(2), &|| {
+            let pts = [p(0.0, -0.27), p(0.21, -0.18), p(0.21, 0.0), p(0.13, 0.16), p(0.0, 0.26), p(-0.13, 0.16), p(-0.21, 0.0), p(-0.21, -0.18)];
+            gdi::Polygon(hdc, pts.as_ptr(), pts.len() as i32);
+            line(&[p(-0.08, 0.0), p(-0.01, 0.07), p(0.10, -0.06)]);
+        }),
+        Glyph::Download => with_pen(u(0.1).max(2), &|| {
+            line(&[p(0.0, -0.25), p(0.0, 0.08)]);
+            line(&[p(-0.13, -0.05), p(0.0, 0.08), p(0.13, -0.05)]);
+            line(&[p(-0.2, 0.23), p(0.2, 0.23)]);
+        }),
+        Glyph::Offline => with_pen(u(0.08).max(2), &|| {
+            // signal arcs above a dot, struck through
+            for k in [0.30_f32, 0.19] {
+                let (l, t, rr, b) = (cx - u(k), cy + u(0.14) - u(k), cx + u(k), cy + u(0.14) + u(k));
+                gdi::Arc(hdc, l, t, rr, b, cx + u(k), cy + u(0.14) - u(k * 0.55), cx - u(k), cy + u(0.14) - u(k * 0.55));
+            }
+            line(&[p(-0.24, -0.24), p(0.24, 0.24)]);
+        }),
+    }
+    if glyph == Glyph::Offline {
+        dot(cy + u(0.14));
     }
 }
