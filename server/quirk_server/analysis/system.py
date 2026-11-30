@@ -1,8 +1,38 @@
 from __future__ import annotations
 
+from .. import signatures as sig
 from ..report import StageReport
 from .common import RECENT, Anchors, ago, fmt_ts
 from .context import AnalysisContext
+
+DNS_TYPES = {1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV",
+             64: "SVCB", 65: "HTTPS", 255: "ANY"}
+
+
+def _dns_cache(rep: StageReport, raw: dict) -> None:
+    """Cheat client hosts among the names the DNS Client service has cached
+    (Windows keeps an answer for its TTL, at most a day by default)."""
+    if "dns_cache" not in raw and "dns_cache_error" not in raw:
+        return  # agent from before the DNS cache was collected
+    entries = [e for e in raw.get("dns_cache") or [] if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]]
+    error = raw.get("dns_cache_error")
+    rep.stat("DNS cache", f"{len(entries)} names" if not error else "unavailable")
+    hits: dict[str, set[str]] = {}
+    rows: dict[tuple[str, str], list] = {}
+    for e in entries:
+        name = e["name"].strip().rstrip(".")
+        rtype = int(e.get("rtype") or 0)
+        domain = sig.cheat_domain(name)
+        if domain:
+            hits.setdefault(domain, set()).add(name.lower())
+        key = (name.lower(), DNS_TYPES.get(rtype, str(rtype)))
+        rows.setdefault(key, [name, key[1], f"{sig.CHEAT_DOMAINS[domain]} server" if domain else ""])
+    for domain, names in sorted(hits.items()):
+        rep.add("detect", "Cheat client server in the DNS cache",
+                f"{sig.CHEAT_DOMAINS[domain]} domain {domain}: {', '.join(sorted(names))} was resolved on this PC "
+                "recently (Windows keeps DNS answers for up to a day).", "dns")
+    ordered = sorted(rows.values(), key=lambda r: (r[2] == "", r[0].lower(), r[1]))
+    rep.table("DNS cache", ["Name", "Type", "Note"], ordered, cap=4096, open=bool(hits))
 
 
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
@@ -40,7 +70,10 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         ["Time zone offset", f"{raw.get('tz_offset_minutes', 0)} min"],
         ["System drive / profile", f"{raw.get('system_drive', '')} {raw.get('user_profile', '')}"],
     ]
+    if raw.get("dns_cache_error"):
+        rows.append(["DNS cache", f"not read: {raw['dns_cache_error']}"])
     rep.table("Details", ["Field", "Value"], rows, open=True)
+    _dns_cache(rep, raw)
     rep.table(
         "Volumes",
         ["Drive", "Device", "Serial", "FS", "Type"],

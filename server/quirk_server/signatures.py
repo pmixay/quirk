@@ -12,6 +12,7 @@ name) — see ``analysis.memory``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -117,6 +118,56 @@ MEMORY_SIGNATURES: tuple[MemSig, ...] = (
     MemSig("scaffold", "generic cheat feature", "info"),
     MemSig("Self Destruct", "Francium-style self destruct", "info", exact=True),
 )
+
+#: Top-level domains of the cheat sites named in the sources; a memory
+#: signature ending in one of them (``doomsdayclient.com``) is a host name,
+#: not a Java package (``net.wurstclient``, ``blc.client``).
+_SITE_TLDS = frozenset({"com", "net", "org", "gg", "wtf", "fun", "info", "website", "ru", "su", "cc", "xyz", "club", "pro"})
+_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,})")
+
+
+def _host_like(pattern: str) -> bool:
+    m = _HOST_RE.fullmatch(pattern.lower())
+    return bool(m) and m.group(1) in _SITE_TLDS
+
+
+#: Cheat client websites, auth and licensing hosts, matched as a host (exact
+#: or a subdomain), e.g. in the DNS cache (``analysis.system``). Only hosts
+#: that belong to a cheat client and nothing else. Built from the domain-like
+#: memory signatures above (guide 6.0: doomsdayclient.com, cortexclient.com,
+#: stubborn.website) and the cheat-site hosts the jar deep analysis matches
+#: (``modcheck.deeprules.CHEAT_DOMAINS``, docs/mod-upload.md). That table is
+#: kept as it is (it is part of the deep-analysis version); a test keeps both
+#: lists in step.
+CHEAT_DOMAINS: dict[str, str] = {
+    "liquidbounce.net": "LiquidBounce",
+    "ccbluex.net": "LiquidBounce",
+    "meteorclient.com": "Meteor Client",
+    "wurstclient.net": "Wurst",
+    "vape.gg": "Vape",
+    "rusherhack.org": "RusherHack",
+    "futureclient.net": "Future",
+    "impactclient.net": "Impact",
+    "aristois.net": "Aristois",
+    "novoline.wtf": "Novoline",
+    "riseclient.com": "Rise",
+    "nursultan.fun": "Nursultan",
+    "inertiaclient.com": "Inertia",
+    "sigmaclient.info": "Sigma",
+    "kamiblue.org": "KAMI Blue",
+    "konasclient.com": "Konas",
+    **{s.pattern.lower(): s.client for s in MEMORY_SIGNATURES if _host_like(s.pattern)},
+}
+
+
+def cheat_domain(host: str) -> str | None:
+    """The :data:`CHEAT_DOMAINS` entry ``host`` equals or is a subdomain of."""
+    h = host.strip().rstrip(".").lower()
+    for d in CHEAT_DOMAINS:
+        if h == d or h.endswith("." + d):
+            return d
+    return None
+
 
 #: Injection-related API names, searched only in private executable regions.
 INJECTION_API_GROUPS: dict[str, tuple[str, ...]] = {

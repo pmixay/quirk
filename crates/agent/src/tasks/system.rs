@@ -54,9 +54,110 @@ mod imp {
         )
     }
 
+    /// The DNS Client service's cache through the undocumented
+    /// `dnsapi!DnsGetCacheDataTable` (what `ipconfig /displaydns` lists).
+    mod dns {
+        use std::ffi::c_void;
+        use std::ptr::null_mut;
+
+        use quirk_proto::msg::DnsCacheEntry;
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION};
+
+        use crate::win::wide;
+
+        const MAX_ENTRIES: usize = 4096;
+        /// DNS names are at most 255 characters.
+        const MAX_NAME_CHARS: usize = 256;
+
+        #[repr(C)]
+        struct Entry {
+            next: *mut Entry,
+            name: *const u16,
+            rtype: u16,
+            data_len: u16,
+            flags: u32,
+        }
+
+        type GetCacheDataTable = unsafe extern "system" fn(*mut Entry) -> i32;
+
+        /// Bytes from `addr` to the end of its region when that memory of
+        /// this process is committed and readable, else 0.
+        fn readable_len(addr: usize) -> usize {
+            const MEM_COMMIT: u32 = 0x1000;
+            if addr == 0 {
+                return 0;
+            }
+            let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { VirtualQuery(addr as *const c_void, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+                return 0;
+            }
+            let p = mbi.Protect;
+            let readable = p & 0x101 == 0 && matches!(p & 0xff, 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80);
+            if mbi.State != MEM_COMMIT || !readable {
+                return 0;
+            }
+            (mbi.BaseAddress as usize + mbi.RegionSize).saturating_sub(addr)
+        }
+
+        /// Reads the cache. The list is allocated by the DNS client and there
+        /// is no documented way to free it: it is leaked on purpose (one small
+        /// list per scan) rather than freed with a guessed allocator. Every
+        /// pointer is checked with `VirtualQuery` before it is read, so an
+        /// unexpected layout ends the walk instead of crashing.
+        pub fn read() -> Result<Vec<DnsCacheEntry>, String> {
+            let lib = unsafe { LoadLibraryExW(wide("dnsapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if lib.is_null() {
+                return Err(format!("dnsapi.dll could not be loaded (error {})", crate::win::last_error()));
+            }
+            // dnsapi stays loaded: the agent resolves its server through it anyway.
+            let Some(f) = (unsafe { GetProcAddress(lib, c"DnsGetCacheDataTable".as_ptr() as *const u8) }) else {
+                return Err("DnsGetCacheDataTable is not available on this Windows version".into());
+            };
+            let get: GetCacheDataTable = unsafe { std::mem::transmute(f) };
+            // A whole entry as the head (the function writes the first entry
+            // into its `next` field), as every known caller does.
+            let mut head = Entry { next: null_mut(), name: std::ptr::null(), rtype: 0, data_len: 0, flags: 0 };
+            if unsafe { get(&mut head) } == 0 {
+                return Err(format!("the DNS Client service did not return its cache (error {})", crate::win::last_error()));
+            }
+            let mut out = Vec::new();
+            let mut p = head.next;
+            while !p.is_null() && out.len() < MAX_ENTRIES {
+                if !p.is_aligned() || readable_len(p as usize) < std::mem::size_of::<Entry>() {
+                    break;
+                }
+                let e = unsafe { std::ptr::read(p) };
+                let name = read_name(e.name);
+                if !name.is_empty() {
+                    out.push(DnsCacheEntry { name, rtype: e.rtype });
+                }
+                p = e.next;
+            }
+            Ok(out)
+        }
+
+        fn read_name(p: *const u16) -> String {
+            if p.is_null() || !p.is_aligned() {
+                return String::new();
+            }
+            let n = (readable_len(p as usize) / 2).min(MAX_NAME_CHARS);
+            if n == 0 {
+                return String::new();
+            }
+            let units = unsafe { std::slice::from_raw_parts(p, n) };
+            let end = units.iter().position(|&c| c == 0).unwrap_or(n);
+            String::from_utf16_lossy(&units[..end])
+        }
+    }
+
     pub fn collect() -> SystemInfo {
         let se_debug = privilege::ensure_se_debug();
         let (hostname, username, machine_guid, elevated) = identity();
+        let (dns_cache, dns_cache_error) = match dns::read() {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
 
         let cv = Key::open_path(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok();
         let get = |n: &str| cv.as_ref().and_then(|k| k.get_string(n)).unwrap_or_default();
@@ -138,6 +239,8 @@ mod imp {
             boot_time_unix: Some(now - uptime_secs as i64),
             install_date_unix,
             volumes,
+            dns_cache,
+            dns_cache_error,
         }
     }
 }

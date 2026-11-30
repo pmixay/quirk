@@ -390,6 +390,21 @@ pub struct SystemInfo {
     pub install_date_unix: Option<i64>,
     #[serde(default)]
     pub volumes: Vec<VolumeInfo>,
+    /// Names in the DNS Client service's cache (`dnsapi!DnsGetCacheDataTable`),
+    /// at most 4096.
+    #[serde(default)]
+    pub dns_cache: Vec<DnsCacheEntry>,
+    /// Why the DNS cache could not be read (`None` when it was).
+    #[serde(default)]
+    pub dns_cache_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DnsCacheEntry {
+    pub name: String,
+    /// DNS record type (1 = A, 5 = CNAME, 28 = AAAA, ...).
+    pub rtype: u16,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -502,6 +517,39 @@ pub struct ProcessMemory {
     /// Titles of the process's top-level windows.
     #[serde(default)]
     pub window_titles: Vec<String>,
+    /// Threads of the process (Toolhelp snapshot).
+    #[serde(default)]
+    pub threads_total: u32,
+    /// Threads whose start address could not be read.
+    #[serde(default)]
+    pub threads_unreadable: u32,
+    /// Running threads whose start address is not inside a listed module
+    /// (or is a `LoadLibrary` entry point), at most 64.
+    #[serde(default)]
+    pub foreign_threads: Vec<ForeignThread>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForeignThread {
+    pub tid: u32,
+    /// `Win32StartAddress` of the thread.
+    pub start: u64,
+    /// `unbacked` (private or mapped memory), `unlisted_image` (image
+    /// mapping missing from the module list), `load_library` (starts at a
+    /// `LoadLibrary*` / `LdrLoadDll` entry point) or `freed` (the start
+    /// address is no longer committed memory).
+    pub kind: String,
+    /// Memory region (VirtualQueryEx) holding the start address.
+    pub region_base: u64,
+    pub region_size: u64,
+    pub alloc_base: u64,
+    pub protect: u32,
+    /// File mapped at the start address, if any (for `freed`: the unloaded
+    /// DLL that covered it).
+    pub module: Option<String>,
+    /// Entry point name for `load_library` (`LoadLibraryW`, ...).
+    pub symbol: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -521,6 +569,10 @@ pub struct ModuleInfo {
     /// False when the file has no version resource (empty "Description").
     #[serde(default)]
     pub has_version_info: bool,
+    /// JVMTI agent entry points the module exports (`Agent_OnAttach`,
+    /// `Agent_OnLoad`, `Agent_OnUnload`), read from its export directory.
+    #[serde(default)]
+    pub agent_exports: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

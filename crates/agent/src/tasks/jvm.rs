@@ -58,7 +58,7 @@ mod imp {
     use windows_sys::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
     use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModulesEx, K32GetModuleFileNameExW};
     use windows_sys::Win32::System::Threading::{
-        CreateRemoteThread, GetExitCodeThread, IsWow64Process, WaitForSingleObject, PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION,
+        CreateRemoteThread, GetExitCodeThread, GetProcessId, IsWow64Process, WaitForSingleObject, PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION,
         PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
     };
 
@@ -173,8 +173,11 @@ mod imp {
     fn run_remote(h: &Handle, start: usize, param: usize, timeout_ms: u32) -> Result<u32, String> {
         unsafe {
             let routine: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(start);
-            let t = Handle::new(CreateRemoteThread(h.raw(), null(), 0, Some(routine), param as *const c_void, 0, null_mut()))
+            let mut tid = 0u32;
+            let t = Handle::new(CreateRemoteThread(h.raw(), null(), 0, Some(routine), param as *const c_void, 0, &mut tid))
                 .ok_or_else(|| format!("cannot start a thread in the game process (error {})", last_error()))?;
+            // so the memory scan's thread check never reports the probe
+            crate::tasks::memory::note_own_thread(GetProcessId(h.raw()), tid, start as u64);
             if WaitForSingleObject(t.raw(), timeout_ms) != WAIT_OBJECT_0 {
                 return Err("timeout".into());
             }
