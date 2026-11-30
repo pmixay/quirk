@@ -71,6 +71,10 @@ uv run quirk-server user add admin --admin
 QUIRK_AGENT_EXE=/srv/quirk/quirk.exe uv run quirk-server serve
 ```
 
+Accounts are admins or moderators. Moderators see and manage only the checks they created (and the mod files they
+uploaded or that came from their checks); admins see every check and also manage accounts, the debug view and the JSON
+export.
+
 Production layout (the defaults): the site is `https://check.arbuz.lol` (public code page `/`,
 moderator panel `/panel`) and everything machine-facing is served under `https://check.arbuz.lol/api`:
 agent endpoints `/api/agent/hello`, `/api/agent/msg`, `/api/agent/pubkey`, downloads

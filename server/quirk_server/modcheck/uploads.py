@@ -242,9 +242,15 @@ class FileStore:
     def touch(self, sha256: str) -> None:
         self.db.execute("UPDATE modcheck_files SET last_used = ? WHERE sha256 = ?", (int(time.time()), sha256))
 
-    def recent(self, limit: int = 30) -> list[FileRecord]:
+    def recent(self, limit: int = 30, user_id: int | None = None) -> list[FileRecord]:
+        """Recently analysed files; with ``user_id``, only those this user
+        uploaded or that came from a check they created."""
+        if user_id is None:
+            return [FileRecord.from_row(r) for r in self.db.query(
+                "SELECT * FROM modcheck_files WHERE deep_json IS NOT NULL ORDER BY last_used DESC LIMIT ?", (limit,))]
         return [FileRecord.from_row(r) for r in self.db.query(
-            "SELECT * FROM modcheck_files WHERE deep_json IS NOT NULL ORDER BY last_used DESC LIMIT ?", (limit,))]
+            "SELECT * FROM modcheck_files WHERE deep_json IS NOT NULL AND (uploaded_by = ? OR pin_id IN "
+            "(SELECT id FROM pins WHERE created_by = ?)) ORDER BY last_used DESC LIMIT ?", (user_id, user_id, limit))]
 
     # -- deep analysis cache --------------------------------------------------------
 

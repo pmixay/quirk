@@ -398,6 +398,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def list_pins(user: User, status: str = "", q: str = "", limit: int = 200) -> dict:
         sql = ("SELECT p.*, u.username AS created_by_name FROM pins p LEFT JOIN users u ON u.id = p.created_by WHERE 1=1")
         params: list[Any] = []
+        if not user.is_admin:  # moderators see only the checks they created
+            sql += " AND p.created_by = ?"
+            params.append(user.id)
         if status:
             sql += " AND p.status = ?"
             params.append(status)
@@ -429,19 +432,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store.add_event(core.db, pid, "info", f"PIN created by {user.username}.")
         return {"pin": pin, "expires_at": now + ttl * 60}
 
-    def _pin_row(pin: str) -> Any:
+    def _pin_row(pin: str, user: Any) -> Any:
+        """The PIN's row, if this user may see it: admins see every check,
+        moderators only their own (others answer "not found", like a PIN that
+        does not exist)."""
         p = P.normalize(pin)
         row = core.db.query_one(
             "SELECT p.*, u.username AS created_by_name FROM pins p LEFT JOIN users u ON u.id = p.created_by WHERE p.pin = ?",
             (p or "",),
         )
-        if row is None:
+        if row is None or (not user.is_admin and row["created_by"] != user.id):
             raise HTTPException(404, "PIN not found")
         return row
 
     @app.get("/api/panel/pins/{pin}")
     def pin_detail(pin: str, user: User) -> dict:
-        row = _pin_row(pin)
+        row = _pin_row(pin, user)
         pid = row["id"]
         results = {r["kind"]: r for r in core.db.query(
             "SELECT kind, task_id, received_at, elapsed_ms, server_ms, error, analysis, analyzed_at FROM results WHERE pin_id = ?",
@@ -501,7 +507,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/panel/pins/{pin}/revoke")
     def revoke(pin: str, user: User) -> dict:
-        row = _pin_row(pin)
+        row = _pin_row(pin, user)
         if row["status"] in P.FINAL:
             raise HTTPException(409, "PIN is already final")
         core.db.execute("UPDATE pins SET status = 'revoked', finished_at = ? WHERE id = ?", (store.now(), row["id"]))
@@ -510,7 +516,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/panel/pins/{pin}/reanalyze")
     def reanalyze(pin: str, user: User) -> dict:
-        row = _pin_row(pin)
+        row = _pin_row(pin, user)
         kinds = [r["kind"] for r in core.db.query("SELECT kind FROM results WHERE pin_id = ?", (row["id"],))]
         for k in kinds:
             core.analysis.submit(row["id"], k)
@@ -519,7 +525,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/panel/pins/{pin}/export")
     def export(pin: str, user: Admin) -> Response:
         """Full raw dump: every check's raw data, analysis and events (admins, "Export scan" button)."""
-        row = _pin_row(pin)
+        row = _pin_row(pin, user)
         data = {"pin": pin_summary(row), "results": {}, "events": []}
         for r in core.db.query("SELECT * FROM results WHERE pin_id = ?", (row["id"],)):
             data["results"][r["kind"]] = {

@@ -19,6 +19,24 @@ def _data(e: dict) -> dict[str, str]:
     return out
 
 
+def _manual_time_change(d: dict[str, str]) -> bool:
+    """Kernel-General 1: reason 2 is the clock read back from the hardware
+    after sleep or boot, reason 3 a time-zone change, reason 1 by the Windows
+    Time service (svchost) with a small step is synchronisation. Anything else
+    (Settings, a tool, a big jump) is someone changing the time."""
+    reason = d.get("Reason")
+    if reason is None:
+        return True  # older event layout: keep the old behaviour
+    if reason != "1":
+        return False
+    try:
+        step = abs(int(d.get("TimeDeltaInMs") or 0)) / 1000
+    except ValueError:
+        step = 0
+    proc = (d.get("ProcessName") or "").rsplit("\\", 1)[-1].lower()
+    return proc != "svchost.exe" or step >= 600
+
+
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("event_logs", "Event logs")
     a = Anchors(ctx)
@@ -58,8 +76,11 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             rep.add("detect" if ts >= a.since else "warning", "Event log service was stopped without a reboot",
                     f"Event 6006 at {fmt_ts(ts)} UTC (boot at {fmt_ts(a.boot)} UTC).", "service")
         elif ch == "System" and eid == 1:
-            if ts >= a.since:
-                rep.add("warning", f"System time was changed {RECENT}", f"{fmt_ts(ts)} UTC: {values[:200]}", "time")
+            if ts >= a.since and _manual_time_change(d):
+                proc = (d.get("ProcessName") or "").rsplit("\\", 1)[-1] or "unknown process"
+                rep.add("warning", f"System time was changed {RECENT}",
+                        f"{fmt_ts(ts)} UTC: from {d.get('OldTime') or '?'} to {d.get('NewTime') or '?'} by {proc}" if "Reason" in d
+                        else f"{fmt_ts(ts)} UTC: {values[:200]}", "time")
         elif "Defender" in ch:
             path = d.get("Path") or d.get("path") or ""
             threat = d.get("Threat Name") or d.get("ThreatName") or ""

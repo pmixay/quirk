@@ -13,7 +13,17 @@ _KNOWN_JAR_DIRS = ("\\.minecraft\\", "\\versions\\", "\\libraries\\", "\\mods\\"
                    "\\prismlauncher\\", "\\multimc\\", "\\curseforge\\", "\\modrinth", "\\.lunarclient\\",
                    "\\atlauncher\\", "\\polymc\\", "\\gdlauncher", "\\feather", "\\badlion", "\\labymod",
                    "\\sklauncher", "\\.technic\\", "\\hmcl", "\\program files")
-_TEMP_NATIVES = ("lwjgl", "jna", "jnidispatch", "glfw", "openal", "jemalloc", "sqlite", "netty", "jinput", "zstd", "lz4")
+_TEMP_NATIVES = ("lwjgl", "jna", "jnidispatch", "glfw", "openal", "jemalloc", "sqlite", "netty", "jinput", "zstd", "lz4",
+                 "flatlaf")  # FlatLaf: the Swing look of launchers and IDEs extracts its DLL to Temp
+#: Folders of launchers, runtimes and libraries: a file Java loaded there and
+#: that is gone now was updated or uninstalled, not hidden.
+LAUNCHER_TREES = _KNOWN_JAR_DIRS + ("\\jre\\", "\\runtime\\", "\\jdk", "\\java\\", "\\natives", "\\launcher\\",
+                                    "\\patch-update\\")  # JetBrains IDE updates
+#: Doomsday's site hands out its loader under a random name (A08OMF.jar,
+#: Y0M6VW2Q6K.jar, 1UB37IN.jar): letters and digits only, no words.
+#: (A digit inside the name, not only a version at the end: "mod123.jar" is not.)
+_RANDOM_JAR = re.compile(r"^(?=[a-z0-9]*\d[a-z])(?=(?:[a-z0-9]*[a-z]){2})[a-z0-9]{5,12}\.jar$", re.IGNORECASE)
+_DOWNLOAD_DIRS = ("\\downloads\\", "\\desktop\\", "\\temp\\", "\\documents\\")
 
 
 #: Prefetch keeps at most 29 characters of the image name (header and file name).
@@ -101,6 +111,15 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name}, {fname}", False))
 
         if _JAVA_PF.match(fname):
+            random_jars = sorted({basename(vols.normalize(r)) for r in f.get("references") or []
+                                  if _RANDOM_JAR.match(basename(vols.normalize(r)))
+                                  and any(d in vols.normalize(r).lower() for d in _DOWNLOAD_DIRS)})
+            if random_jars:
+                many = len(random_jars) >= 2
+                rep.add("detect" if many else "warning",
+                        "Random-named jars run with Java from a download folder" if many else "Random-named jar run with Java from a download folder",
+                        f"{', '.join(random_jars[:8])} (via {fname}, last run {fmt_ts(last)} UTC). Doomsday's loader is downloaded "
+                        "under a random name like these, run with Java, then deleted.", "java", many and old)
             for ref in f.get("references") or []:
                 path = vols.normalize(ref)
                 low = path.lower()

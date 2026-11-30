@@ -155,7 +155,7 @@ def register(app, core, user_dep) -> None:
 
     @app.get("/api/panel/modscan/recent")
     def modscan_recent(user: user_dep, limit: int = 30) -> dict:
-        rows = store.recent(max(1, min(limit, 100)))
+        rows = store.recent(max(1, min(limit, 100)), None if user.is_admin else user.id)
         return {"files": [{"sha256": r.sha256, "file_name": r.file_name, "size": r.size, "verdict": r.deep_verdict or "",
                            "source": r.source, "last_used": r.last_used, "analyzed_at": r.analyzed_at} for r in rows]}
 

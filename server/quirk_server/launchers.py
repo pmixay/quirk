@@ -285,9 +285,16 @@ _NATIVE_PREFIXES = ("lwjgl", "glfw", "openal", "jemalloc", "jinput", "jawt")
 _LUNAR_ICHOR = re.compile(r"^ichor(-[0-9a-z.+_-]+)?\.jar$")
 
 
+#: Lunar's launcher rewrites its own game files in .lunarclient\offline\<branch>\
+#: at every launch (deleted and written again within seconds): its jars, the
+#: native zips and the extracted natives.
+_LUNAR_MANAGED = re.compile(r"\\\.lunarclient\\offline\\[^\\]+\\(?:natives\\[^\\]+\.dll"
+                            r"|(?:lunar|genesis|common|modern)[^\\]*\.jar|[^\\]*natives[^\\]*\.zip|ul-[^\\]*\.zip)$")
+
+
 def is_transient_launcher_file(path: str | None) -> bool:
     low = _norm(path)
-    if _MODRINTH_TEMP_AGENT.search(low):
+    if _MODRINTH_TEMP_AGENT.search(low) or _LUNAR_MANAGED.search(low):
         return True
     if _LUNAR_ICHOR.match(low.rsplit("\\", 1)[-1]) and ("\\.lunarclient\\" in low or "\\temp\\" in low):
         return True

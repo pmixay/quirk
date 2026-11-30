@@ -399,3 +399,11 @@ References: [GravitLauncher ClientLauncherProcess.java](https://github.com/Gravi
 * Account files of launchers (`accounts.json`, `launcher_accounts*.json`, Lunar `accounts.json`) are
   never read: they hold access tokens. Note that `TlauncherProfiles.json` (read since before this
   change) also contains TLauncher account data.
+
+
+## Per-launch files of Lunar
+
+Lunar's launcher rewrites its own game files in `.lunarclient\offline\<branch>\` at every launch: `lunar*.jar`,
+`genesis-*.jar`, `common-*.jar`, `modern-*.jar`, the native zips (`*natives*.zip`, `ul-*.zip`) and the extracted
+`natives\*.dll`. They are deleted and written again within seconds, so their deletion in the journal is not evidence.
+Other files in that folder, and the same names anywhere else, are judged as usual.

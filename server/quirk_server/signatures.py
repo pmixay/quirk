@@ -224,7 +224,7 @@ SYSTEM_BINARY_NAMES = (
     "smss.exe", "wininit.exe", "dwm.exe", "conhost.exe", "rundll32.exe", "taskhostw.exe", "spoolsv.exe",
 )
 #: Image extensions that are normal for executed programs.
-EXECUTABLE_EXTENSIONS = (".exe", ".com", ".scr", ".tmp", ".bin", ".cpl", ".msi", ".bat", ".cmd")
+EXECUTABLE_EXTENSIONS = (".exe", ".com", ".scr", ".tmp", ".bin", ".cpl", ".msi", ".bat", ".cmd", ".msc")  # .msc: MMC consoles
 #: Data-file extensions: a *program* with one of these was renamed to hide it
 #: (the "mp3/png hitboxes" trick from the 6.0 guide). Other odd extensions are
 #: only a warning; purely numeric ones (``python3.13``) are version suffixes.

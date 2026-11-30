@@ -46,6 +46,33 @@ def file_names_in_binary(data: bytes) -> list[str]:
     return found
 
 
+_GAME_DIRS = (".minecraft", ".lunarclient", ".tlauncher", "\\badlion", ".feather", "\\labymod", "modrinthapp", "\\curseforge\\minecraft",
+              "\\prismlauncher", "\\multimc", "\\versions\\", "\\mods")
+_DROP_DIRS = ("\\downloads", "\\desktop", "\\temp", "\\tmp")
+#: Whole roots: a drive, the user profile, AppData or one of its parts.
+_BROAD_ROOT = re.compile(r"^(?:[a-z]:|[a-z]:\\users(?:\\[^\\]+(?:\\appdata(?:\\(?:roaming|local|locallow))?)?)?)\\?$")
+
+
+#: Folders developer tools ask to exclude for build speed (JetBrains and Android
+#: Studio offer it on first start). Exact tool folders only.
+_DEV_TOOL_DIRS = ("\\appdata\\local\\jetbrains\\", "\\appdata\\roaming\\jetbrains\\", "\\appdata\\local\\android\\sdk",
+                  "\\appdata\\local\\google\\androidstudio", "\\.gradle", "\\.m2\\", "\\.m2", "\\.android")
+
+
+def _risky_exclusion(kind: str, low: str) -> bool:
+    """An exclusion that hides cheats: the game or Java, a download or temp
+    folder, a whole drive or profile root, the jar/dll/exe extensions, or any
+    other folder in AppData (where loaders unpack). Developer tools' own
+    folders are not."""
+    if kind == "processes":
+        return any(x in low for x in ("javaw", "java.exe"))
+    if kind == "extensions":
+        return low.strip(" .*") in ("jar", "dll", "exe")
+    if any(x in low for x in _GAME_DIRS + _DROP_DIRS) or _BROAD_ROOT.match(low.rstrip("\\")):
+        return True
+    return "\\appdata" in low and not any(d in low for d in _DEV_TOOL_DIRS)
+
+
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("registry_read", "Registry traces")
     a = Anchors(ctx)
@@ -124,7 +151,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 hits = [h for h in match_exec_name(item) if h.severity == "detect"]
                 if hits:
                     rep.add("detect", f"Defender exclusion for a {hits[0].label} file", item, "defender")
-                elif any(x in il for x in (".minecraft", "javaw", "java.exe", "\\downloads", "\\desktop", "\\temp", "\\appdata")):
+                elif _risky_exclusion(kind, il):
                     rep.add("warning", "Defender exclusion covers a game or download folder", f"{kind}: {item}", "defender")
                 elif kind in ("paths", "processes", "extensions"):
                     rep.add("info", "Defender exclusion present", f"{kind}: {item}", "defender")

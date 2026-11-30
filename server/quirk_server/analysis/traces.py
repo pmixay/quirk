@@ -3,6 +3,8 @@ library markers (Impact/Baritone/X-Ray folders)."""
 
 from __future__ import annotations
 
+import re
+
 from .. import launchers
 from .. import signatures as sig
 from ..report import StageReport
@@ -22,6 +24,11 @@ def paths_to_stat(ctx: AnalysisContext) -> list[str]:
         if in_user_dir(p) or match_exec_name(p):
             out.append(p)
     return out[:1800]
+
+
+#: Folders Windows, drivers and Defender update themselves (WinSxS, DriverStore,
+#: the Defender platform): a file Java loaded there and that is gone was serviced.
+_SYSTEM_MANAGED = re.compile(r"^[a-z]:\\(?:windows|program files(?: \(x86\))?|programdata\\microsoft)\\")
 
 
 def last_runs(ctx: AnalysisContext, vols: Volumes) -> dict[str, int]:
@@ -52,6 +59,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     vols = Volumes(ctx)
     java_refs = {p.lower() for p in prefetch.java_references(ctx.stage_raw("prefetch"), vols)}
     runs = last_runs(ctx, vols)
+    java_gone: list[str] = []
+    old_gone = 0
     for e in entries:
         path = e.get("path") or ""
         low = path.lower().replace("/", "\\")
@@ -79,12 +88,24 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         ran = runs.get(low)
         when = f", last run {fmt_ts(ran)} UTC" if ran else ""
         if low in java_refs:
-            sev = "detect" if hits else "warning"
-            rep.add(sev, f"File loaded by Java no longer exists: {basename(path)}",
-                    f"{path} was loaded by java/javaw (prefetch{when}) but has since been deleted.", "deleted_java_ref",
-                    bool(hits) and a.inactive(ran))
+            if hits:
+                rep.add("detect", f"File loaded by Java no longer exists: {basename(path)}",
+                        f"{path} was loaded by java/javaw (prefetch{when}) but has since been deleted.", "deleted_java_ref",
+                        a.inactive(ran))
+            elif not any(t in low for t in prefetch.LAUNCHER_TREES + prefetch._TEMP_NATIVES) and not _SYSTEM_MANAGED.match(low):
+                # at any age: an old cheat download stays visible (its run time is shown)
+                java_gone.append(f"- {path} (last Java run {fmt_ts(ran)} UTC)" if ran else f"- {path}")
+            else:
+                old_gone += 1  # a launcher's, runtime's or Windows' own file, updated or uninstalled
         elif hits:
             rep.add("detect", f"{hits[0].label} was run and then deleted", path + when, "deleted", a.inactive(ran))
+    if java_gone:
+        more = f"\nand {len(java_gone) - 10} more (see the table)" if len(java_gone) > 10 else ""
+        rep.add("warning", "Files loaded by Java no longer exist", "\n".join(java_gone[:10]) + more, "deleted_java_ref")
+    if old_gone:
+        rep.add("info", "Launcher, runtime and Windows files Java loaded no longer exist",
+                f"{old_gone} file(s) from launcher, Java runtime, library and Windows folders (updated or uninstalled), see the table.",
+                "deleted_java_ref")
     if gone_rows:
         rep.add("info", "Executed files that no longer exist", f"{len(gone_rows)} file(s), see table.", "deleted")
     rep.stat("Paths checked", len(entries))

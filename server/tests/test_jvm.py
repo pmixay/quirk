@@ -51,8 +51,10 @@ def test_real_probe_report_of_an_injected_client(ctx):
     hook = next(f for f in rep.findings if f.title.startswith("Game code was patched"))
     assert "quirktest.game.Hooked calls net.ccbluex.liquidbounce.features.module.modules.combat.KillAura" in hook.detail
     # Looper is not a game class (net.minecraft / com.mojang / default package): a warning
-    assert set(by_level(rep, "warning")) == {"Game code was redefined while it was running", "Hidden classes that are not lambdas",
-                                             "Game classes loaded from a jar that was deleted"}
+    # Ghost is hidden but defined by ProbeTarget's code from the class path: listed, not flagged
+    assert set(by_level(rep, "warning")) == {"Game code was redefined while it was running", "Game classes loaded from a jar that was deleted"}
+    t = next(t for t in rep.tables if t.title.startswith("Hidden classes"))
+    assert any(row[0].startswith("quirktest.Ghost") and row[2] == "yes" for row in t.rows)
     assert "The JVM's interfaces are hooked inside the game" not in detects  # a clean JVM
 
 
@@ -227,7 +229,11 @@ def test_hidden_classes(ctx):
                                {"name": "net.foo.Bar$$Lambda.0x0000000801002000", "loader": 1}])
     rep = run(ctx, r)
     assert by_level(rep, "warning") == ["Hidden classes that are not lambdas"]
-    assert "a.b.Secret" in rep.findings[0].detail and "Lambda" not in rep.findings[0].detail
+    f = next(f for f in rep.findings if f.title == "Hidden classes that are not lambdas")
+    assert "a.b.Secret" in f.detail and "Lambda" not in f.detail
+    # defined by a mod's own code (its package has classes from its jar): listed only
+    r = report(hidden_classes=[{"name": "net.caffeinemc.mods.sodium.Expr.0x0000000801001000", "loader": 1}])
+    assert not by_level(run(ctx, r), "warning")
     r = report(hidden_classes=[{"name": "x.y.KillAura.0x0000000801001000", "loader": 1},
                                {"name": "x.y.Reach.0x0000000801001100", "loader": 1},
                                {"name": "x.y.Velocity.0x0000000801001200", "loader": 1}])

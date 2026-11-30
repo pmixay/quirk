@@ -97,12 +97,12 @@ strings at runtime, so only the heap and native memory hold them, while the prob
 | JNI / JVMTI / JavaVM function table entries pointing out of the JVM library, or entry points patched with a jump out of it (a client hiding its classes from inspection; HotSpot's own fast `Get<Type>Field` stubs in its code cache are not hooks) | detect |
 | Game class (`net.minecraft`, `com.mojang`, vanilla's obfuscated default package) whose constant pool names a class defined from memory: the game was patched to call injected code (a trusted client's own classes from its install folder excepted) | detect |
 | Game code redefined while running (a frame of an obsolete method of a game class; other classes, or a launcher agent on the command line: warning) | detect |
-| Hidden classes that are not lambdas or method handles (named like cheat modules or in a cheat package: detect) | warning |
+| Hidden classes that are not lambdas or method handles, in a package with no jar behind it (named like cheat modules or in a cheat package: detect; defined by a mod's or client's own code, e.g. Lunar's expression classes or Ixeris: listed only) | warning |
 | Classes loaded from a jar that was deleted afterwards (in Temp, Downloads, Desktop, or cheat-named: detect; elsewhere, e.g. a mod deleted while the game ran: warning; launchers' per-launch files excepted) | warning |
 | Classes defined from memory by a class loader that is itself a hidden class (Doomsday) | detect |
 | Classes defined from memory with names no compiler produces (control, private-use or unassigned characters, spaces, mixed scripts in one name), 5 or more | detect |
 | Doomsday loader classes (single-letter classes directly in package `net.java`; `net.java.games.input` and other subpackages are real libraries) | detect |
-| Classes defined from memory (no jar) by a non-standard class loader | warning |
+| Classes defined from memory (no jar) by a non-standard class loader (a trusted client's own loader from its install folder generating `Name$Anonymous$<32 hex>` classes, as Lunar does, excepted; anything else in that loader is still reported) | warning |
 | A reserved JNI / JVMTI slot holds a pointer (nothing calls it, so not a hook) | info |
 | Java agent attached while the game was running (no `-javaagent` on its command line) | warning |
 | Non-JDK classes in the bootstrap loader; `jdk.boot.class.path.append` set | warning |
@@ -208,6 +208,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Program disguised as a data file was run (a `.dll`-named image counts only outside Windows system folders and Program Files: its full path comes from the `.pf` references; with no resolvable path it stays detect) | detect |
 | Cheat/loader/cleaner executable run (more than 7 days before T0: inactive threat) | detect |
 | Java loaded a cheat-named jar/DLL | detect |
+| Two or more random-named jars (letters and digits, such as `A08OMF.jar`) run with Java from Downloads, Desktop, Documents or Temp: Doomsday's loader download pattern (one: warning; older than 7 days: inactive threat) | detect |
 | Prefetch folder recreated in the window | detect |
 | Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot; unusual extension (not for 29-character names, which Windows cuts: Defender's `AM_DELTA_PATCH_...EXE` shows as `.EX`) | warning |
 | Library-named image in Program Files or a Windows system folder (a known vendor image, e.g. DiskInternals' `DiskInternals.Preview.dll`, in its own folder is quiet) | info |
@@ -250,7 +251,7 @@ read from a DLL, not runs, and each program counts once (`.FriendlyAppName` and 
 | Check | Level |
 |---|---|
 | EventLog/PcaSvc/DPS/bam restarted or stopped in the window; event log cleared in the window; event log service stopped without reboot in the window; Defender detected a cheat-named file (more than 7 days before T0: inactive threat) | detect |
-| EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; system time changed in the window | warning |
+| EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; system time changed in the window (by a program or the user; not the clock read back after sleep or boot, a time-zone change, or Windows Time adjusting by under 10 minutes) | warning |
 | SysMain/DiagTrack disabled, log clears before the window, other Defender detections | info |
 
 ## Registry traces
@@ -259,7 +260,8 @@ read from a DLL, not runs, and each program counts once (`.FriendlyAppName` and 
 |---|---|
 | Cheat-named file in file-dialog history, recent documents, Run dialog, WinRAR history (key last written more than 7 days before T0: inactive threat); Defender exclusion for a cheat file | detect |
 | DLL picked in a file dialog in the window | detect |
-| Defender exclusion covering game/download folders; prefetch disabled | warning |
+| Defender exclusion covering game, launcher, download or temp folders, a whole drive or profile root, any other AppData folder, Java, or the jar/dll/exe extensions; prefetch disabled | warning |
+| Defender exclusion of a developer tool's own folder (JetBrains, Android SDK / Studio, Gradle, Maven) | info |
 | DLL picked in a file dialog earlier; other Defender exclusions | info |
 
 ## Game and system files
@@ -303,7 +305,7 @@ ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` an
 | Check | Level |
 |---|---|
 | Cheat-named program that was run and is now deleted; cheat-named file loaded by Java and now deleted (last recorded run more than 7 days before T0 or unknown: inactive threat) | detect |
-| Other file loaded by Java that no longer exists (not launcher per-launch files: Modrinth `theseus.jar`, extracted natives) | warning |
+| Other files loaded by Java that no longer exist, at any age, one finding listing them (not launcher per-launch files: Modrinth `theseus.jar`, extracted natives; not files in launcher, Java runtime and library folders, or in Windows, Program Files and the Defender platform folder, which their owners update) | warning |
 | Executed files that no longer exist | info |
 
 ## Not implemented (yet)

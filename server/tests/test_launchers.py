@@ -480,7 +480,13 @@ def test_per_launch_launcher_files_are_not_deleted_evidence(ctx):
     _store(ctx, "prefetch", {"files": [{"file_name": "JAVAW.EXE-1A2B3C4D.pf", "references": transient + suspicious}]})
     raw = {"entries": [{"path": p, "exists": False, "is_dir": False, "size": 0, "attributes": 0} for p in transient + suspicious]}
     rep = traces.analyze(raw, ctx)
-    flagged = {f.detail.split(" ")[0] for f in rep.findings if f.severity in ("warning", "detect")}
+    flagged = set()
+    for f in rep.findings:
+        if f.severity in ("warning", "detect"):
+            if f.detail.startswith("- "):  # grouped: one line per file
+                flagged |= {line[2:].split(" (")[0] for line in f.detail.splitlines() if line.startswith("- ")}
+            else:
+                flagged.add(f.detail.split(" ")[0])
     assert flagged == set(suspicious)
     assert not any(p in f.detail for f in rep.findings for p in transient)
 
@@ -607,3 +613,74 @@ def test_agent_loaded_into_the_running_game_is_logged(ctx):
     assert got == {("detect", "Java agent was loaded into the running game"), ("warning", "JVMTI agent was loaded into the running game")}
     f = next(f for f in rep.findings if f.title.startswith("Java agent was loaded"))
     assert "C:\\Users\\steve\\AppData\\Local\\Temp\\a8f3e1.jar" in f.detail
+
+
+
+def test_old_or_launcher_java_files_that_are_gone_are_context(ctx):
+    """A clean PC: TLauncher's old runtime and libraries, IDE update patches,
+    FlatLaf natives; the Java runs that loaded them are months old."""
+    from quirk_server.analysis import traces
+
+    old = int(time.time()) - 90 * 86400
+    refs = [f"{APPDATA}\\.tlauncher\\legacy\\Minecraft\\jre\\x64\\bin\\sunmscapi.dll",
+            f"{APPDATA}\\.tlauncher\\legacy\\Minecraft\\launcher\\libraries\\com\\mojang\\authlib\\1.5.24\\authlib-1.5.24.jar",
+            f"{LOCAL}\\JetBrains\\PyCharm2025.3\\tmp\\patch-update\\patch-253.jar",
+            f"{LOCAL}\\Temp\\flatlaf.temp\\flatlaf-windows-x86_64-1.dll"]
+    _store(ctx, "prefetch", {"files": [{"file_name": "JAVAW.EXE-1A2B3C4D.pf", "last_runs_unix": [old], "references": refs}]})
+    raw = {"entries": [{"path": p, "exists": False, "is_dir": False, "size": 0, "attributes": 0} for p in refs]}
+    rep = traces.analyze(raw, ctx)
+    assert not [f for f in rep.findings if f.severity in ("warning", "detect")]
+    assert "Launcher, runtime and Windows files Java loaded no longer exist" in [f.title for f in rep.findings]
+
+
+def test_old_cheat_downloads_java_ran_stay_visible(ctx):
+    """Six-month-old Doomsday downloads (random names) and a combat mod run from
+    Downloads: still reported, the random names as an inactive threat."""
+    from quirk_server.analysis import prefetch as pf_analysis
+    from quirk_server.analysis import traces
+
+    old = int(time.time()) - 180 * 86400
+    refs = [f"{U}\\Downloads\\A08OMF.JAR", f"{U}\\Downloads\\Y0M6VW2Q6K.JAR", f"{U}\\Downloads\\KVTI8GZH9.JAR",
+            f"{U}\\Downloads\\T6-AUTOATTACK-V3_FABRIC-1.21.8.JAR", f"{U}\\Downloads\\fabric-installer-1.0.1.jar"]
+    pf = {"files": [{"file_name": "JAVAW.EXE-9857496E.pf", "exe_name": "JAVAW.EXE", "last_runs_unix": [old], "references": refs}]}
+    _store(ctx, "prefetch", pf)
+    rep = pf_analysis.analyze(pf, ctx)
+    d = [f for f in rep.findings if f.title.startswith("Random-named jar")]
+    assert [(f.severity, f.inactive) for f in d] == [("detect", True)]
+    assert "A08OMF.JAR" in d[0].detail and "AUTOATTACK" not in d[0].detail and "installer" not in d[0].detail
+    raw = {"entries": [{"path": p, "exists": False, "is_dir": False, "size": 0, "attributes": 0} for p in refs]}
+    rep = traces.analyze(raw, ctx)
+    w = [f for f in rep.findings if f.title == "Files loaded by Java no longer exist"]
+    assert len(w) == 1 and w[0].severity == "warning" and "T6-AUTOATTACK" in w[0].detail and "A08OMF" in w[0].detail
+
+
+@pytest.mark.parametrize("path,risky", [
+    ("C:\\Users\\pk020\\AppData\\Local\\JetBrains\\IntelliJIdea2025.3", False),
+    ("C:\\Users\\pk020\\AppData\\Local\\Android\\Sdk", False),
+    ("C:\\Users\\pk020\\.gradle", False),
+    ("C:\\Users\\pk020\\AppData\\Roaming\\.minecraft", True),
+    ("C:\\Users\\pk020\\Downloads", True),
+    ("C:\\Users\\pk020\\AppData\\Local\\Temp\\x", True),
+    ("C:\\Users\\pk020\\AppData", True),
+    ("C:\\Users\\pk020\\AppData\\Roaming\\", True),
+    ("C:\\", True),
+    ("C:\\Users\\pk020\\.lunarclient", True),
+])
+def test_defender_exclusion_risk(path, risky):
+    from quirk_server.analysis.registry import _risky_exclusion
+
+    assert _risky_exclusion("paths", path.lower()) is risky
+    assert _risky_exclusion("processes", "c:\\program files\\java\\bin\\javaw.exe")
+    assert _risky_exclusion("extensions", ".jar") and not _risky_exclusion("extensions", ".iso")
+
+
+def test_lunar_rewrites_its_files_at_launch():
+    base = f"{U}\\.lunarclient\\offline\\multiver"
+    for name in ("lunar.jar", "genesis-0.1.0-SNAPSHOT-all.jar", "lunar-fabric-mixins-0.1.0-SNAPSHOT-all.jar",
+                 "common-0.1.0-SNAPSHOT-all-nomappings.jar", "client-natives-win-x86-v1_21_4.zip", "ul-resources.zip",
+                 "natives\\Ultralight.dll", "natives\\msvcp140.dll"):
+        assert launchers.is_transient_launcher_file(f"{base}\\{name}"), name
+    # other jars there, and Lunar names elsewhere, are not the launcher's own
+    assert not launchers.is_transient_launcher_file(f"{base}\\cheat.jar")
+    assert not launchers.is_transient_launcher_file(f"{U}\\Downloads\\lunar.jar")
+    assert not launchers.is_transient_launcher_file(f"{base}\\mods\\genesis.jar")

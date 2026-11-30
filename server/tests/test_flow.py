@@ -537,3 +537,33 @@ def test_unknown_mod_upload_is_the_last_step(env):
     stage = next(s for s in d["stages"] if s["kind"] == "upload_files")
     assert stage["title"] == "Uploaded mods"
     assert [(f["severity"], f["title"]) for f in stage["report"]["findings"]] == [("info", "Mod file removed during the check")]
+
+
+def test_moderators_see_only_their_own_checks(env):
+    client, core = env
+    from fastapi.testclient import TestClient
+
+    from quirk_server.auth import create_user
+
+    admin_pin = new_pin(client)  # created by the admin
+    create_user(core.db, "alice", "correct horse battery 1")
+    create_user(core.db, "bob", "correct horse battery 2")
+
+    def login(name: str, pw: str) -> TestClient:
+        c = TestClient(client.app)
+        assert c.post("/api/auth/login", json={"username": name, "password": pw}).status_code == 200
+        c.headers["X-CSRF-Token"] = c.get("/api/panel/me").json()["csrf"]
+        return c
+
+    alice, bob = login("alice", "correct horse battery 1"), login("bob", "correct horse battery 2")
+    alice_pin = new_pin(alice)
+    listed = lambda c: {p["pin"] for p in c.get("/api/panel/pins").json()["pins"]}  # noqa: E731
+    assert listed(alice) == {alice_pin}
+    assert listed(bob) == set()
+    assert listed(client) >= {admin_pin, alice_pin}  # admins see every check
+    # another moderator's check answers like a PIN that does not exist
+    for method, url in (("get", f"/api/panel/pins/{alice_pin}"), ("post", f"/api/panel/pins/{alice_pin}/revoke"),
+                        ("post", f"/api/panel/pins/{alice_pin}/reanalyze"), ("get", f"/api/panel/pins/{admin_pin}")):
+        assert getattr(bob, method)(url).status_code == 404, url
+    assert alice.get(f"/api/panel/pins/{alice_pin}").status_code == 200
+    assert client.get(f"/api/panel/pins/{alice_pin}").status_code == 200

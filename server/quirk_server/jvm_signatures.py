@@ -44,6 +44,7 @@ GENERATED_CLASS_MARKERS: tuple[str, ...] = (
     "net.minecraftforge.eventbus.", "org.spongepowered.asm.synthetic", "$ByteBuddy$", "$auxiliary$",
     "jdk.nashorn.internal.scripts", "org.openjdk.nashorn.internal.scripts", "LambdaForm$", "java.lang.invoke.",
     "org.codehaus.groovy.runtime.callsite", "groovy.lang.", "$$FastClassBy", "$$EnhancerBy",
+    "$$InjectedInvoker",  # the JDK's hidden invoker for caller-sensitive method handles
 )
 
 #: Legit clients that load their own code from bundles (no jar behind some

@@ -91,6 +91,8 @@ def _trusted_client(name: str, *paths: str | None) -> bool:
 
 
 _HIDDEN_NAME = re.compile(r"[./]0x[0-9a-fA-F]{6,}$")
+#: Classes Lunar's loader generates into game and mod packages.
+_CLIENT_GENERATED = re.compile(r"\$Anonymous\$[0-9a-f]{32}$")
 #: Unicode categories that never appear in hand-written Java names: controls,
 #: format characters, private use, unassigned, spaces and symbols.
 _ODD_CATEGORIES = ("Cc", "Cf", "Co", "Cn", "Cs", "Zs", "Zl", "Zp", "Sm", "So", "Sk", "Sc")
@@ -123,6 +125,13 @@ def _obfuscated_name(name: str) -> bool:
         if len(scripts) > 1:
             return True
     return False
+
+
+def _trusted_generated(row: list, packages: list[dict]) -> bool:
+    """Every memory-defined class of this package and loader is one the
+    trusted client generates (``Name$Anonymous$<32 hex>``)."""
+    classes = [c for p in packages if (p.get("name") or "") == row[0] and p.get("source") is None for c in p.get("classes") or []]
+    return bool(classes) and all(_CLIENT_GENERATED.search(c) for c in classes)
 
 
 def _game_class(name: str) -> bool:
@@ -281,7 +290,12 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
         if jdk or lname in ("jdk.internal.reflect.DelegatingClassLoader", "sun.reflect.DelegatingClassLoader"):
             continue
         memory_rows.append([name, len(classes), lname, ", ".join(classes[:6]), "yes" if running_note(name) else "", loader_source(lid)])
-    suspicious_mem = [row for row in memory_rows if not _trusted_client(row[0], row[5]) and row[0] not in flagged_pkgs]
+    # a trusted client's own loader (Lunar's genesis loader from .lunarclient) generates
+    # classes into Minecraft and mod packages: Name$Anonymous$<32 hex>. Only those are
+    # trusted; anything else defined into its loader from memory is still reported.
+    suspicious_mem = [row for row in memory_rows
+                      if not _trusted_client(row[0], row[5]) and row[0] not in flagged_pkgs
+                      and not (_trusted_client(row[2], row[5]) and _trusted_generated(row, packages))]
     memory_rows = [row[:5] for row in memory_rows]
     if suspicious_mem:
         total = sum(row[1] for row in suspicious_mem)
@@ -450,17 +464,25 @@ def _hiding(rep: StageReport, label: str, r: dict, packages: list[dict], loader_
                 f"{label}: {ex}. Only debuggers, Java agents and injected clients redefine loaded classes.", "redefined")
 
     # hidden classes that are not lambdas or method handles
-    hidden = [c for c in r.get("hidden_classes") or [] if isinstance(c, dict) and not _generated(c.get("name") or "")]
+    # A hidden class lives in the package of the class that defined it. When that
+    # package (same loader) has classes from a jar, a mod or client defined it
+    # (Lunar's expression classes, Ixeris): the jar itself is scanned. With no jar
+    # behind the package it came from injected code.
+    jar_pkgs = {(p.get("name") or "", p.get("loader")) for p in packages if p.get("source") is not None}
+    all_hidden = [c for c in r.get("hidden_classes") or [] if isinstance(c, dict) and not _generated(c.get("name") or "")]
+    hidden = [c for c in all_hidden
+              if (_hidden_base(c.get("name") or "").rsplit(".", 1)[0] if "." in _hidden_base(c.get("name") or "") else "", c.get("loader"))
+              not in jar_pkgs]
     if hidden:
         names = sorted({_hidden_base(c.get("name") or "") for c in hidden})
         cheat = [n for n in names
                  if any(_in_package(n.rsplit(".", 1)[0], p, a) for p, _, a in cheat_pkgs) or _module_key(n.rsplit(".", 1)[-1])]
         rep.add("detect" if cheat else "warning", "Hidden classes that are not lambdas",
-                f"{label}: {', '.join((cheat or names)[:6])}{' and more' if len(names) > 6 else ''}. "
+                f"{label}: {', '.join(_printable(n) for n in (cheat or names)[:6])}{' and more' if len(names) > 6 else ''}. "
                 "Hidden classes cannot be found by name; clients that hide from inspection define their code this way.",
                 "hidden_classes")
-    rep.table(f"Hidden classes, {label}", ["Class", "Loader"],
-              [[c.get("name"), loader_name(c.get("loader"))] for c in hidden], cap=200)
+    rep.table(f"Hidden classes, {label}", ["Class", "Loader", "Defined by a jar's code"],
+              [[_printable(c.get("name") or ""), loader_name(c.get("loader")), "" if c in hidden else "yes"] for c in all_hidden], cap=200)
 
     # jars deleted after their classes were loaded
     for i in r.get("missing_sources") or []:

@@ -110,3 +110,25 @@ def test_journal_turned_off_on_the_system_drive(ctx):
     assert detects(rep) == []
     rep = usn.analyze({"volumes": [{"volume": "C:", "error": "open volume: error 5"}]}, ctx)
     assert detects(rep) == []
+
+
+def _time_event(ts: int, reason: str, proc: str, delta_ms: int) -> dict:
+    return {"channel": "System", "provider": "Microsoft-Windows-Kernel-General", "event_id": 1, "time_unix": ts,
+            "data": [["NewTime", "2026-11-30T12:06:05Z"], ["OldTime", "2026-11-29T19:28:41Z"], ["TimeDeltaInMs", str(delta_ms)],
+                     ["Reason", reason], ["ProcessName", proc]]}
+
+
+def test_time_change_after_sleep_or_sync_is_not_flagged(ctx):
+    from quirk_server.analysis import eventlogs
+
+    svchost = "\\Device\\HarddiskVolume3\\Windows\\System32\\svchost.exe"
+    quiet = [_time_event(T0, "2", "", 59_844_207),  # clock read back after sleep
+             _time_event(T0, "1", svchost, 1407),  # Windows Time sync
+             _time_event(T0, "3", "", 0)]  # time zone
+    rep = eventlogs.analyze({"events": quiet}, ctx)
+    assert not [f for f in rep.findings if f.category == "time"]
+    rep = eventlogs.analyze({"events": [_time_event(T0, "1", "\\Device\\HarddiskVolume3\\Windows\\ImmersiveControlPanel\\SystemSettings.exe", -3_600_000)]}, ctx)
+    f = [f for f in rep.findings if f.category == "time"]
+    assert f and f[0].severity == "warning" and "SystemSettings.exe" in f[0].detail
+    rep = eventlogs.analyze({"events": [_time_event(T0, "1", svchost, 7_200_000)]}, ctx)  # a big jump, even by the service
+    assert [f for f in rep.findings if f.category == "time"]
