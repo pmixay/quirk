@@ -22,7 +22,6 @@
         bug: '<rect width="8" height="14" x="8" y="6" rx="4"/><path d="m19 7-3 2"/><path d="m5 7 3 2"/><path d="m19 19-3-2"/><path d="m5 19 3-2"/><path d="M20 13h-4"/><path d="M4 13h4"/><path d="m10 4 1 2"/><path d="m14 4-1 2"/>',
         x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
         download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
-        lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
         moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
         target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1.5v4"/><path d="M12 18.5v4"/><path d="M1.5 12h4"/><path d="M18.5 12h4"/>',
         package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
@@ -125,7 +124,6 @@
     // -------------------------------------------------------------- findings
     const ICON_TEXT = { info: "i", warning: "!" };
     const TIP = { info: "Information", warning: "Suspicious, needs attention", detect: "Detection" };
-    const PRIVATE_TIP = "Signatures and matched evidence: shown to admins only, so moderators cannot leak what the scanner looks for.";
     const INACTIVE_TIP = "Inactive threat: no trace of it in the 7 days before the PIN was created. Listed with the detects, counted like a warning in the verdict.";
     function findingEl(f) {
         const inactive = f.severity === "detect" && f.inactive;
@@ -140,10 +138,7 @@
                 h("div", { class: "name" }, f.title,
                     inactive ? h("span", { class: "tag-inactive", "data-tip": INACTIVE_TIP }, icon("moon"), "Inactive threat") : null,
                     f.source ? h("span", { class: "src", text: f.source }) : null),
-                f.detail ? h("div", { class: "why", text: f.detail }) : null,
-                f.private_detail ? h("div", { class: "why private" },
-                    h("span", { class: "tag-private", "data-tip": PRIVATE_TIP }, icon("lock"), "Admins only"),
-                    h("div", { text: f.private_detail })) : null));
+                f.detail ? h("div", { class: "why", text: f.detail }) : null));
     }
     // Active detects first, inactive ones after them.
     function byActivity(list) {
@@ -165,7 +160,7 @@
         const rows = t.rows.map(function (r) { return h("tr", null, r.map(function (c) { return h("td", { text: c === null || c === undefined ? "" : String(c) }); })); });
         const label = t.title + " (" + (t.total || t.rows.length) + (t.total ? ", first " + t.rows.length : "") + ")";
         return keyed(h("details", { class: "tbl" },
-            h("summary", null, label, t.private ? h("span", { class: "tag-private", "data-tip": PRIVATE_TIP }, icon("lock"), "Admins only") : null),
+            h("summary", { text: label }),
             h("div", { class: "table-wrap" }, h("table", null, h("thead", null, head), h("tbody", null, rows)))), key, t.open);
     }
 

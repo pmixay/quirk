@@ -57,7 +57,7 @@ identification builds from exact evidence (see "Client identification" in [detec
 - its obfuscator's fingerprint in the game: a hidden class loader and 200+ unprintable class names that share one build
   marker before their last 1 or 2 characters. In the post-self-destruct scan, 99.7% of 1678 names did.
 
-Moderators see "Doomsday client" and where the evidence was found; the evidence itself is shown to admins only.
+Admins see the evidence as the finding's detail; moderators see "Doomsday client" with no detail.
 
 ## Checks that catch it
 

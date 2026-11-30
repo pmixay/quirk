@@ -43,7 +43,7 @@ from ..db import Database
 from ..report import StageReport
 from . import deeprules
 from .cache import FOUND, NEGATIVE_TTL, ModCache, content_key
-from .deep import PRIVATE_TABLES, TABLES, DeepResult, analyze_bytes, hashes, public_detail
+from .deep import PRIVATE_TABLES, TABLES, DeepResult, analyze_bytes, hashes
 from .zipsafe import is_zip
 
 if TYPE_CHECKING:
@@ -593,11 +593,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             # the mods stage already reports the same content rules for this file
             if f.family == "policy" or (f.family in ("rules", "names") and c.mods_verdict == "suspicious" and f.level != "detect"):
                 continue
-            if f.family == "signature":
-                pub = rep.add(f.level, f.title, f"{label}: {public_detail(f)}", f.family)
-                pub.private_detail = f"{label}: {f.detail}"
-            else:
-                rep.add(f.level, f.title, f"{label}: {f.detail}", f.family)
+            added = rep.add(f.level, f.title, f"{label}: {f.detail}", f.family)
+            added.private = f.family == "signature"
             if f.client and f.level in ("warning", "detect"):
                 rep.evidence_for(f.client, f"uploaded {label}: {f.title}: {f.detail}", f.level)
             shown += 1

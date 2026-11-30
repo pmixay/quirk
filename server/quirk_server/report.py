@@ -74,9 +74,10 @@ class Finding:
     #: An old trace (more than 7 days before the check, or time unknown): still
     #: listed with the detects, marked inactive, and scored like a warning.
     inactive: bool = False
-    #: Exact evidence (signature patterns, matched strings): shown to admins
-    #: only, so moderators cannot leak what the scanner looks for.
-    private_detail: str = ""
+    #: The detail is exact evidence (signature patterns, matched strings):
+    #: admins see it as the normal detail, moderators get no detail at all, so
+    #: they cannot leak what the scanner looks for.
+    private: bool = False
 
     def __post_init__(self) -> None:
         s = normalize_severity(self.severity)
@@ -215,6 +216,6 @@ def redact(report: dict[str, Any] | None) -> dict[str, Any] | None:
     out = dict(report)
     out.pop("evidence", None)
     out["tables"] = [t for t in report.get("tables") or [] if not (isinstance(t, dict) and t.get("private"))]
-    out["findings"] = [{k: v for k, v in f.items() if k != "private_detail"} if isinstance(f, dict) else f
+    out["findings"] = [{**f, "detail": ""} if isinstance(f, dict) and f.get("private") else f
                        for f in report.get("findings") or []]
     return out

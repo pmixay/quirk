@@ -596,10 +596,10 @@ def test_client_evidence_is_for_admins_only(env):
     stage = seen_by_mod["stages"][0]
     assert stage["kind"] == "clients"
     f = stage["report"]["findings"][0]
-    assert f["title"] == "Doomsday client" and f["severity"] == "detect" and "private_detail" not in f
+    assert f["title"] == "Doomsday client" and f["severity"] == "detect" and f["detail"] == ""
     seen_by_admin = client.get(f"/api/panel/pins/{pin}").json()
     assert "sMS`EqNZ_U" in _json.dumps(seen_by_admin)
-    assert seen_by_admin["stages"][0]["report"]["findings"][0]["private_detail"]
+    assert "sMS`EqNZ_U" in seen_by_admin["stages"][0]["report"]["findings"][0]["detail"]
     assert client.get(f"/api/panel/pins/{pin}/export").json()["clients"]["findings"][0]["title"] == "Doomsday client"
     # the client finding counts toward the verdict like any detect
     from quirk_server import store as _store

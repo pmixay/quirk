@@ -43,8 +43,8 @@ privately, and this section turns all of a scan's evidence into one finding per 
 | "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders, its servers in the DNS cache); older than 7 days: inactive threat | detect |
 | The same with only plain-text mentions (a client name in memory outside code, its bare website in the DNS cache) | warning |
 
-Moderators see the client and where the evidence was found (game internals, memory, mods, files...). The evidence
-itself, the signature tables and the matched text of signature findings are sent to **admins only**, so what the
+Admins see every piece of evidence as the finding's detail. Moderators see only that the client was identified, with
+no detail: the evidence, the signature tables and the detail of signature findings are never sent to them, so what the
 scanner looks for does not leak. Sources of evidence today:
 - memory signatures (heap, and constant pools inside the game);
 - cheat packages loaded in the game;
@@ -217,7 +217,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Check | Level |
 |---|---|
 | Cheat package path or brand anywhere in an uploaded jar (all entries, nested jars); memory signature in a class name or class reference; cheat-client website/auth host in the code; native code with cheat strings or that attaches to the JVM and names Minecraft classes | detect |
-| "Cheat client loader classes": classes or data directly in a package folder only a cheat loader uses (`net/java/`, also in the mods-folder scan; client evidence for Doomsday); "Cheat client signature in the code", also in strings the code builds one character at a time (the pattern and matched text are for admins); an encrypted class payload (extensionless entries of 64 KiB or more that look random, decrypted by the jar's own `defineClass` code) behind entry points of 4 or more loaders at once (Fabric, Forge, old Forge, ModLoader, LabyMod addon, Java agent, `java -jar`) | detect |
+| "Cheat client loader classes": classes or data directly in a package folder only a cheat loader uses (`net/java/`, also in the mods-folder scan; client evidence for Doomsday); "Cheat client signature in the code", also in strings the code builds one character at a time (its detail is for admins); an encrypted class payload (extensionless entries of 64 KiB or more that look random, decrypted by the jar's own `defineClass` code) behind entry points of 4 or more loaders at once (Fabric, Forge, old Forge, ModLoader, LabyMod addon, Java agent, `java -jar`) | detect |
 | Encrypted class payload with fewer entry points | warning |
 | Native code naming Minecraft classes; loads code from the internet; 4+ cheat-module names as strings; Discord webhook; Java agent targeting the game; heavy obfuscation or a cheat-favoured obfuscator; encrypted class entries; overlapping entries, zip bomb, zip quine; mod file changed during the check; uploaded bytes do not match the mod scan; unrequested upload | warning |
 | Commercial obfuscator; short class names; knockback-packet mixin; Windows natives; agent entry point; defineClass in own code; Minecraft code/reflection without metadata; unusual zip structure; analysis stopped early; mod file removed during the check | info |

@@ -57,12 +57,9 @@ NATIVE_EXT = (".dll", ".so", ".dylib", ".jnilib", ".exe", ".sys")
 PRIVATE_TABLES: frozenset[str] = frozenset({"Signatures"})
 
 
-def public_detail(f: DeepFinding) -> str:
-    """What a moderator sees of a finding: signature findings without the
-    pattern and the matched text."""
-    if f.family == "signature":
-        return "The code matches a cheat client's signature (shown to admins only)."
-    return f.detail
+def is_private(f: DeepFinding) -> bool:
+    """Signature findings: their detail (pattern, matched text) is for admins."""
+    return f.family == "signature"
 
 
 TABLES: dict[str, list[str]] = {

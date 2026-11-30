@@ -377,8 +377,8 @@ def test_client_identification_and_redaction():
                            (("memory_scan", mem), ("stat_paths", files), ("system_info", dns), ("prefetch", old))})
     got = {f.title: f for f in built.findings}
     assert got["Doomsday client"].severity == "detect" and not got["Doomsday client"].inactive
-    assert "found in: Memory, Traced files" in got["Doomsday client"].detail
-    assert "sMS`EqNZ_U" not in got["Doomsday client"].detail and "sMS`EqNZ_U" in got["Doomsday client"].private_detail
+    d = got["Doomsday client"]
+    assert d.private and "- Memory: javaw.exe (PID 1): 'sMS`EqNZ_U' found 1x" in d.detail and "- Traced files:" in d.detail
     assert got["Vape client"].severity == "warning"
     assert got["Akrien client"].inactive
     # what a moderator receives: no evidence, no private tables or details
@@ -386,6 +386,7 @@ def test_client_identification_and_redaction():
         r = redact(rep)
         text = json.dumps(r)
         assert "sMS`EqNZ_U" not in text and "evidence" not in r
+    assert all(f["detail"] == "" for f in redact(built.to_dict())["findings"])  # no justification at all
     assert "sMS`EqNZ_U" in json.dumps(mem.to_dict())  # admins keep it
 
 

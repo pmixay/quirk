@@ -261,11 +261,6 @@ tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .finding .tag-inactive { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; padding: 2px 10px 2px 8px;
     border-radius: 999px; background: var(--card-2); color: #e8a0a6; border: 1px solid var(--red-line); cursor: help; }
 .finding .tag-inactive svg { width: 14px; height: 14px; }
-.tag-private { display: inline-flex; align-items: center; gap: 6px; font: 700 12px var(--font); padding: 2px 9px 2px 7px; margin-left: 10px;
-    border-radius: 999px; background: var(--card-2); color: var(--amber); border: 1px solid var(--border-2); cursor: help; vertical-align: middle; }
-.tag-private svg { width: 13px; height: 13px; }
-.finding .why.private { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--field); border: 1px dashed var(--border-2); }
-.finding .why.private .tag-private { margin: 0 0 8px; }
 .block .body .sub-head { font: 700 15px var(--head); margin: 22px 0 10px; padding-top: 16px; border-top: 1px solid var(--border); }
 
 details.block { border: 1px solid var(--border); border-radius: 14px; background: var(--field); margin-top: 10px; }

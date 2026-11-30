@@ -23,7 +23,7 @@ from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from ..modcheck.cache import FOUND, NOT_FOUND, CacheUpdate
-from ..modcheck.deep import PRIVATE_TABLES, TABLES, DeepFinding, DeepResult, hashes, name_findings, public_detail
+from ..modcheck.deep import PRIVATE_TABLES, TABLES, DeepFinding, DeepResult, hashes, is_private, name_findings
 from ..modcheck.hashdb import HACK, NORMAL, get_hash_db
 from ..modcheck.modrinth import ModrinthVersion, fetch_projects, lookup_hashes
 from ..modcheck.uploads import FileRecord, FileStore, mod_cache
@@ -125,10 +125,10 @@ def register(app, core, user_dep) -> None:
             "analyzed_at": rec.analyzed_at, "cached": cached, "zip_ok": deep.zip_ok, "error": deep.error,
             "meta": deep.meta, "stats": deep.stats, "lookups": lookups,
             # signatures (patterns, matched text) stay with admins
-            "findings": [{"severity": f.level, "title": f.title, "detail": f.detail if is_admin else public_detail(f), "category": f.family}
-                         for f in findings],
+            "findings": [{"severity": f.level, "title": f.title, "detail": "" if is_private(f) and not is_admin else f.detail,
+                          "category": f.family} for f in findings],
             "tables": [{"title": t, "columns": TABLES[t], "rows": deep.tables[t][:400],
-                        "total": len(deep.tables[t]) if len(deep.tables[t]) > 400 else None, "private": t in PRIVATE_TABLES}
+                        "total": len(deep.tables[t]) if len(deep.tables[t]) > 400 else None}
                        for t in TABLES if deep.tables.get(t) and (is_admin or t not in PRIVATE_TABLES)],
         }
 

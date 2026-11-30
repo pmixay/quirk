@@ -9,9 +9,9 @@ into one "<Client> client" finding per client:
 
 * the finding is a detect when any exact evidence was found (a warning when
   only plain-text mentions were);
-* moderators see the client and where the evidence was found (game memory,
-  loaded classes, files...), never the evidence itself;
-* admins also see every piece of evidence (signatures, matched strings).
+* admins see every piece of evidence (signatures, matched strings) as the
+  finding's detail;
+* moderators see only that the client was identified: no detail at all.
 """
 
 from __future__ import annotations
@@ -46,12 +46,11 @@ def build(stage_reports: dict[str, tuple[str, dict]]) -> StageReport | None:
         active = [i for i in items if not i[3]]
         pool = active or items
         level = max((i[2] for i in pool), key=severity_rank)
-        where = sorted({i[0] for i in items})
         n = len(items)
         f = rep.add(level, f"{client} client",
-                    f"{n} piece{'s' if n != 1 else ''} of evidence that this is {client}, found in: {', '.join(where)}. "
-                    "The evidence itself is shown to admins only.", "client", inactive=not active)
-        f.private_detail = "\n".join(f"- {t}: {p}" for t, p, _, _ in items[:30]) + (f"\nand {n - 30} more" if n > 30 else "")
+                    "\n".join(f"- {t}: {p}" for t, p, _, _ in items[:30]) + (f"\nand {n - 30} more" if n > 30 else ""),
+                    "client", inactive=not active)
+        f.private = True
         rows += [[client, t, p, lv + (" (old)" if old else "")] for t, p, lv, old in items]
     rep.table("Client evidence", ["Client", "Found in", "Evidence", "Level"], rows, open=True, private=True)
     return rep
