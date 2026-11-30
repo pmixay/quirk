@@ -74,14 +74,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                                     f"{old_name} → {fname} at {fmt_ts(ts)} UTC", "tamper")
                     old_hits = [h for h in match_exec_name(old_name) if h.severity == "detect"]
                     if old_hits and not [h for h in match_exec_name(fname) if h.severity == "detect"]:
-                        rep.add("detect" if during else "detect", f"{old_hits[0].label} file renamed to hide it",
-                                f"{old_name} → {fname} at {fmt_ts(ts)} UTC ({r.get('parent') or name})", "trace")
+                        rep.add("detect", f"{old_hits[0].label} file renamed to hide it",
+                                f"{old_name} → {fname} at {fmt_ts(ts)} UTC ({r.get('parent') or name})", "trace", a.inactive(ts))
             hits = [h for h in match_exec_name(fname) if h.severity == "detect"]
             deleted = _has(reasons, "delete")
             if hits:
                 action = "deleted" if deleted else ("created" if _has(reasons, "create") else "modified")
-                sev = "detect" if (deleted and during) else "detect"
-                rep.add(sev, f"{hits[0].label} file {action}", f"{path} at {fmt_ts(ts)} UTC", "trace")
+                rep.add("detect", f"{hits[0].label} file {action}", f"{path} at {fmt_ts(ts)} UTC", "trace", a.inactive(ts))
                 cheat_rows.append([fmt_ts(ts), path, action, hits[0].label])
             if deleted:
                 # extension() strips the prefetch "-HASH.pf" suffix, so test the raw name

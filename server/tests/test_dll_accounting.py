@@ -97,7 +97,7 @@ def test_muicache_png_named_executable_still_detected(ctx):
     "C:\\Windows\\Temp\\x.dll", "C:\\Windows\\x.dll", "C:\\Windows\\Tasks\\x.dll", "C:\\Windows\\System32\\Tasks\\x.dll",
 ])
 def test_dll_outside_trusted_locations_is_detected(path):
-    assert [(s, c) for s, _, c in judge_executed(path, None, 0)] == [("detect", "fake_ext")]
+    assert [(s, c) for s, _, c, _ in judge_executed(path, None, 0)] == [("detect", "fake_ext")]
 
 
 @pytest.mark.parametrize("path", [
@@ -126,7 +126,7 @@ def test_disguised_executable_extensions_stay_detect_everywhere(ext):
 
 def test_cheat_named_dll_is_detected_in_every_location():
     for p in ("C:\\Windows\\System32\\nursultan.dll", "C:\\Program Files\\X\\nursultan.dll", "C:\\Users\\Bob\\Downloads\\nursultan.dll"):
-        assert "cheat_name" in [c for _, _, c in judge_executed(p, None, 0)]
+        assert "cheat_name" in [c for _, _, c, _ in judge_executed(p, None, 0)]
 
 
 def test_resource_reference_detection():

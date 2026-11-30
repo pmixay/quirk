@@ -76,8 +76,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 if (source, exe.lower()) in seen_exec:
                     continue  # .FriendlyAppName and .ApplicationCompany describe the same run
                 seen_exec.add((source, exe.lower()))
-                for sev, title, cat in judge_executed(exe, None, a.since):
-                    rep.add(sev, f"{title} ({source})", exe, cat)
+                for sev, title, cat, old in judge_executed(exe, None, a.since, a.active_from):
+                    rep.add(sev, f"{title} ({source})", f"{exe}, {source} keeps no run time" if old else exe, cat, old)
                 if in_user_dir(exe) or match_exec_name(exe):
                     executed.append([source, exe])
 
@@ -93,7 +93,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 dialog_rows.append([source, ext, n, fmt_ts(written)])
                 for h in match_exec_name(n):
                     if h.severity == "detect":
-                        rep.add("detect", f"{h.label} file was opened ({source})", f"{n}, key last written {fmt_ts(written)} UTC", "cheat_name")
+                        rep.add("detect", f"{h.label} file was opened ({source})", f"{n}, key last written {fmt_ts(written)} UTC",
+                                "cheat_name", a.inactive(written))
             if ext in ("dll", ".dll") and names and written:
                 if written >= a.since:
                     rep.add("detect", f"A DLL was picked in a file dialog {RECENT}",
@@ -111,7 +112,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 other_rows.append([source, text])
                 for h in match_exec_name(basename(text.split(" ")[0]) if source == "Run dialog" else text):
                     if h.severity == "detect":
-                        rep.add("detect", f"{h.label} in {source}", text, "cheat_name")
+                        rep.add("detect", f"{h.label} in {source}", f"{text}, key last written {fmt_ts(written)} UTC" if written else text,
+                                "cheat_name", a.inactive(written))
 
         elif "windows defender\\exclusions" in low:
             kind = low.rsplit("\\", 1)[-1]

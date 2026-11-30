@@ -7,7 +7,7 @@ from .. import launchers
 from .. import signatures as sig
 from ..report import StageReport
 from . import prefetch
-from .common import Volumes, fmt_ts, in_user_dir
+from .common import Anchors, Volumes, filetime_to_unix, fmt_ts, in_user_dir
 from .context import AnalysisContext
 from .names import basename, match_exec_name
 
@@ -24,12 +24,34 @@ def paths_to_stat(ctx: AnalysisContext) -> list[str]:
     return out[:1800]
 
 
+def last_runs(ctx: AnalysisContext, vols: Volumes) -> dict[str, int]:
+    """Newest recorded run of each traced path (BAM, and Java's prefetch run
+    for the files it loaded). MuiCache keeps no time, so its paths are absent."""
+    out: dict[str, int] = {}
+
+    def put(p: str, ts: int | None) -> None:
+        if ts:
+            k = p.lower()
+            out[k] = max(out.get(k, 0), ts)
+
+    for e in (ctx.stage_raw("bam") or {}).get("entries") or []:
+        put(vols.normalize(e.get("path") or ""), filetime_to_unix(e.get("filetime")))
+    for f in (ctx.stage_raw("prefetch") or {}).get("files") or []:
+        if isinstance(f, dict) and prefetch._JAVA_PF.match(f.get("file_name") or ""):
+            last = max(f.get("last_runs_unix") or [0]) or f.get("modified_unix")
+            for ref in f.get("references") or []:
+                put(vols.normalize(ref), last)
+    return out
+
+
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("stat_paths", "Traced files")
+    a = Anchors(ctx)
     entries = [e for e in raw.get("entries") or [] if isinstance(e, dict)]
     gone_rows, present_rows, transient_rows = [], [], []
     vols = Volumes(ctx)
     java_refs = {p.lower() for p in prefetch.java_references(ctx.stage_raw("prefetch"), vols)}
+    runs = last_runs(ctx, vols)
     for e in entries:
         path = e.get("path") or ""
         low = path.lower().replace("/", "\\")
@@ -54,12 +76,15 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             transient_rows.append([path])
             continue
         gone_rows.append([path])
+        ran = runs.get(low)
+        when = f", last run {fmt_ts(ran)} UTC" if ran else ""
         if low in java_refs:
             sev = "detect" if hits else "warning"
             rep.add(sev, f"File loaded by Java no longer exists: {basename(path)}",
-                    f"{path} was loaded by java/javaw (prefetch) but has since been deleted.", "deleted_java_ref")
+                    f"{path} was loaded by java/javaw (prefetch{when}) but has since been deleted.", "deleted_java_ref",
+                    bool(hits) and a.inactive(ran))
         elif hits:
-            rep.add("detect", f"{hits[0].label} was run and then deleted", path, "deleted")
+            rep.add("detect", f"{hits[0].label} was run and then deleted", path + when, "deleted", a.inactive(ran))
     if gone_rows:
         rep.add("info", "Executed files that no longer exist", f"{len(gone_rows)} file(s), see table.", "deleted")
     rep.stat("Paths checked", len(entries))

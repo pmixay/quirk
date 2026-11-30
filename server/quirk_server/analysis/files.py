@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 from .. import launchers
@@ -22,6 +23,14 @@ CHEAT_CODE_MARKERS = tuple(s.pattern for s in sig.MEMORY_SIGNATURES if s.exact a
 _LOCAL_CONNECT = re.compile(r"Connecting to (127\.\d+\.\d+\.\d+|localhost|0\.0\.0\.0)[, ]", re.IGNORECASE)
 _SETTING_USER = re.compile(r"Setting user: (\S+)")
 _PCA_PATH = re.compile(r"[A-Za-z]:\\[^|\r\n\"]+")
+
+
+def _pca_time(text: str) -> int | None:
+    """PcaAppLaunchDic.txt stamps each launch in UTC: ``2026-11-30 06:45:58``."""
+    try:
+        return int(datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC).timestamp())
+    except ValueError:
+        return None
 
 
 def _text(blob: dict) -> str:
@@ -94,8 +103,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 exe = m.group(0).strip()
                 ts_m = re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", line)
                 pca_rows.append([exe, ts_m.group(0) if ts_m else "", name])
-                for sev, title, cat in judge_executed(exe, None, a.since):
-                    rep.add(sev, f"{title} (PCA launch log)", f"{exe} {ts_m.group(0) if ts_m else ''}".strip(), cat)
+                ts = _pca_time(ts_m.group(0)) if ts_m else None
+                for sev, title, cat, old in judge_executed(exe, ts, a.since, a.active_from):
+                    rep.add(sev, f"{title} (PCA launch log)", f"{exe} {ts_m.group(0) + ' UTC' if ts_m else ''}".strip(), cat, old)
 
         elif name.endswith(".log") or "\\crash-reports\\" in low:
             for marker in CHEAT_CODE_MARKERS:

@@ -8,37 +8,40 @@ from .libraries import judge_library_image, verdict_title
 from .names import basename, extension, extension_class, has_invisible_chars, match_exec_name
 
 
-def judge_executed(path: str, ts: int | None, since: int) -> list[tuple[str, str, str]]:
+def judge_executed(path: str, ts: int | None, since: int, active_from: int | None = None) -> list[tuple[str, str, str, bool]]:
     """Rules shared by every execution trace (BAM, UserAssist, MuiCache, PCA):
-    returns ``(severity, title, category)``. ``since`` starts the recency
-    window (:attr:`Anchors.since`)."""
-    out: list[tuple[str, str, str]] = []
+    returns ``(severity, title, category, inactive)``. ``since`` starts the
+    recency window (:attr:`Anchors.since`). Inactive threats: a named cheat
+    run before ``active_from`` (:attr:`Anchors.active_from`) or at an unknown
+    time; generic evidence (disguise, masquerade) only when its run is known
+    to be before ``active_from``."""
+    out: list[tuple[str, str, str, bool]] = []
     name = basename(path)
     ext = extension(name)
+    stale = bool(ts) and active_from is not None and ts < active_from
+    old = stale or (not ts and active_from is not None)  # named cheats only
     for h in match_exec_name(path):
         if h.severity == "detect":
             if ts and ts >= since:
-                out.append(("detect", f"{h.label} was run {RECENT}", "cheat_name"))
-            elif ts is None or ts >= since - 14 * DAY:
-                out.append(("detect", f"{h.label} was run", "cheat_name"))
+                out.append(("detect", f"{h.label} was run {RECENT}", "cheat_name", False))
             else:
-                out.append(("warning", f"{h.label} was run (more than 14 days ago)", "cheat_name"))
+                out.append(("detect", f"{h.label} was run", "cheat_name", old))
         else:
-            out.append(("info", f"Program with a generic cheat name ({h.label}) was run", "weak_name"))
+            out.append(("info", f"Program with a generic cheat name ({h.label}) was run", "weak_name", False))
     cls = extension_class(name)
     if cls == "library":
         v = judge_library_image(path)
         if v.severity:
             title, cat = verdict_title(v, path)
-            out.append((v.severity, title, cat))
+            out.append((v.severity, title, cat, stale and v.severity == "detect"))
     elif cls == "data":
-        out.append(("detect", f"Program disguised as a {ext} file was run", "fake_ext"))
+        out.append(("detect", f"Program disguised as a {ext} file was run", "fake_ext", stale))
     elif cls == "unusual" and ext not in (".lnk", ".url"):
-        out.append(("warning", f"Program with an unusual extension ({ext}) was run", "fake_ext"))
+        out.append(("warning", f"Program with an unusual extension ({ext}) was run", "fake_ext", False))
     if name.lower() in sig.SYSTEM_BINARY_NAMES and path[1:3] == ":\\" and not in_windows_dir(path[2:]):
-        out.append(("detect", f"Windows system binary name run from {path.rsplit(chr(92), 1)[0]}", "masquerade"))
+        out.append(("detect", f"Windows system binary name run from {path.rsplit(chr(92), 1)[0]}", "masquerade", stale))
     if has_invisible_chars(name):
-        out.append(("detect", "Program name contains invisible/bidirectional characters", "masquerade"))
+        out.append(("detect", "Program name contains invisible/bidirectional characters", "masquerade", stale))
     return out
 
 
@@ -58,8 +61,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
 
     flagged = []
     for path, ts, sid in entries:
-        for sev, title, cat in judge_executed(path, ts, a.since):
-            rep.add(sev, title, f"{path}, last run {fmt_ts(ts)} UTC" if ts else path, cat)
+        for sev, title, cat, old in judge_executed(path, ts, a.since, a.active_from):
+            rep.add(sev, title, f"{path}, last run {fmt_ts(ts)} UTC" if ts else path, cat, old)
             flagged.append([path, fmt_ts(ts), title])
     if not entries and not raw.get("error"):
         rep.add("warning", "BAM has no entries", "The BAM service may be disabled or its data cleared.", "tamper")

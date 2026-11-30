@@ -24,7 +24,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         ext = extension(path)
         hits = [h for h in match_exec_name(path) if h.severity == "detect"]
         if hits:
-            rep.add("detect", f"{hits[0].label} file in the Recycle Bin", f"{path}, deleted {fmt_ts(ts)} UTC", "cheat_name")
+            rep.add("detect", f"{hits[0].label} file in the Recycle Bin", f"{path}, deleted {fmt_ts(ts)} UTC", "cheat_name", a.inactive(ts))
         if ts and ts >= a.since and ext in _EXEC_ARCHIVES:
             during.append(path)
         elif ext == ".jar" and mods_dir(path) and not hits:

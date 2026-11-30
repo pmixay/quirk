@@ -66,7 +66,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             defender.append([fmt_ts(ts), eid, threat, path])
             hits = [h for h in match_exec_name(path.split(";")[0].replace("file:_", "")) if h.severity == "detect"]
             if hits:
-                rep.add("detect", f"Defender detected a {hits[0].label} file", f"{path} ({threat}) at {fmt_ts(ts)} UTC", "defender")
+                rep.add("detect", f"Defender detected a {hits[0].label} file", f"{path} ({threat}) at {fmt_ts(ts)} UTC", "defender",
+                        a.inactive(ts))
             elif threat:
                 rep.add("info", "Defender detection", f"{threat}: {path} at {fmt_ts(ts)} UTC", "defender")
 

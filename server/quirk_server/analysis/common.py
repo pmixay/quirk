@@ -45,6 +45,9 @@ def ago(ts: int | None, ref: int | None = None) -> str:
 
 #: How recency findings name the window (titles).
 RECENT = "shortly before or during the check"
+#: Cheat traces older than this many days before the PIN was created are
+#: "inactive threats": listed with the detects, marked, scored like a warning.
+ACTIVE_DAYS = 7
 
 
 class Anchors:
@@ -62,6 +65,7 @@ class Anchors:
         self.t0: int = row["created_at"] if row else int(time.time())
         self.window_minutes: int = max(0, int(ctx.settings.recent_window_minutes))
         self.since: int = self.t0 - self.window_minutes * 60
+        self.active_from: int = self.t0 - ACTIVE_DAYS * DAY
         self.activated: int | None = row["activated_at"] if row else None
         system = ctx.stage_raw("system_info") or {}
         self.boot: int | None = system.get("boot_time_unix")
@@ -77,6 +81,17 @@ class Anchors:
         ]
         if starts:
             self.java_start = min(starts)
+
+
+    def inactive(self, ts: int | float | None) -> bool:
+        """A named-cheat trace that is not active: time unknown, or more than
+        ACTIVE_DAYS before the PIN."""
+        return not ts or ts < self.active_from
+
+    def stale(self, ts: int | float | None) -> bool:
+        """Known to be more than ACTIVE_DAYS before the PIN (generic evidence
+        with an unknown time stays active)."""
+        return bool(ts) and ts < self.active_from
 
 
 class Volumes:

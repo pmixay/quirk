@@ -71,6 +71,9 @@ class Finding:
     title: str
     detail: str = ""
     category: str = ""
+    #: An old trace (more than 7 days before the check, or time unknown): still
+    #: listed with the detects, marked inactive, and scored like a warning.
+    inactive: bool = False
 
     def __post_init__(self) -> None:
         s = normalize_severity(self.severity)
@@ -103,8 +106,8 @@ class StageReport:
 
     # -- builders ---------------------------------------------------------
 
-    def add(self, severity: str, title: str, detail: str = "", category: str = "") -> Finding:
-        f = Finding(severity, title, detail, category)
+    def add(self, severity: str, title: str, detail: str = "", category: str = "", inactive: bool = False) -> Finding:
+        f = Finding(severity, title, detail, category, bool(inactive))
         self.findings.append(f)
         return f
 
@@ -133,14 +136,14 @@ class StageReport:
 
     @property
     def max_severity(self) -> str | None:
-        return max_severity([f.severity for f in self.findings])
+        return max_severity(["warning" if f.inactive and f.severity == "detect" else f.severity for f in self.findings])
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["summary"] = [[k, v] for k, v in self.summary]
         d["max_severity"] = self.max_severity
         # Most severe first; stable within a level.
-        d["findings"].sort(key=lambda f: -_RANK[f["severity"]])
+        d["findings"].sort(key=lambda f: (-_RANK[f["severity"]], f.get("inactive", False)))
         return d
 
 

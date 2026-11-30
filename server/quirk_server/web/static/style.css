@@ -256,6 +256,11 @@ tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .finding.detect { border-color: var(--red-line); background: var(--red-bg); }
 .finding.detect .ico { background: #e8434f; color: #fff; }
 .finding.detect .ico svg { width: 17px; height: 17px; }
+.finding.detect.inactive { border-color: var(--border-2); background: var(--field); }
+.finding.detect.inactive .ico { background: var(--card-2); color: #e8a0a6; border: 1px solid var(--red-line); cursor: help; }
+.finding .tag-inactive { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; padding: 2px 10px 2px 8px;
+    border-radius: 999px; background: var(--card-2); color: #e8a0a6; border: 1px solid var(--red-line); cursor: help; }
+.finding .tag-inactive svg { width: 14px; height: 14px; }
 
 details.block { border: 1px solid var(--border); border-radius: 14px; background: var(--field); margin-top: 10px; }
 details.block > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 14px 16px; cursor: pointer; font-weight: 700; }

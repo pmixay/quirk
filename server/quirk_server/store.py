@@ -37,33 +37,36 @@ def integrity(db: Database, pin_id: int, severity: str, code: str, message: str,
     add_event(db, pin_id, "integrity", message, code=code, severity=severity)
 
 
-def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str]]:
-    """``(severity, category, stage)`` for every finding of a scan, including
-    integrity flags."""
-    out: list[tuple[str, str, str]] = []
+def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str, str]]:
+    """``(scored severity, category, stage, listed severity)`` for every
+    finding of a scan, including integrity flags. An inactive detect is listed
+    with the detects but scored like a warning."""
+    out: list[tuple[str, str, str, str]] = []
     for row in db.query("SELECT kind, analysis FROM results WHERE pin_id = ? AND analysis IS NOT NULL", (pin_id,)):
         try:
             rep = json.loads(row["analysis"])
         except ValueError:
             continue
         for f in rep.get("findings") or []:
-            out.append((f.get("severity"), f"{row['kind']}:{f.get('category') or ''}", row["kind"]))
+            sev = f.get("severity")
+            scored = "warning" if f.get("inactive") and normalize_severity(sev) == "detect" else sev
+            out.append((scored, f"{row['kind']}:{f.get('category') or ''}", row["kind"], sev))
     for row in db.query("SELECT code, severity FROM events WHERE pin_id = ? AND level = 'integrity'", (pin_id,)):
-        out.append((row["severity"], "integrity:" + (row["code"] or "").split(":")[0], "integrity"))
+        out.append((row["severity"], "integrity:" + (row["code"] or "").split(":")[0], "integrity", row["severity"]))
     return out
 
 
 def recompute_verdict(db: Database, pin_id: int) -> str | None:
     """Verdict (clean / suspicious / cheater) from the score."""
     findings = collect_findings(db, pin_id)
-    total = score([(s, c) for s, c, _ in findings])
-    top = max_severity([s for s, _, _ in findings])
+    total = score([(s, c) for s, c, _, _ in findings])
+    top = max_severity([s for s, _, _, _ in findings])
     status = db.scalar("SELECT status FROM pins WHERE id = ?", (pin_id,))
     verdict = verdict_for(total)
     if verdict == "clean" and status != "finished":
         verdict = None  # not enough data yet to call it clean
     counts = {"info": 0, "warning": 0, "detect": 0}
-    for s, _, _ in findings:
+    for _, _, _, s in findings:
         n = normalize_severity(s)
         if n:
             counts[n] += 1

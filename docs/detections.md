@@ -17,8 +17,20 @@ alone never makes a player a cheater. The panel shows findings in a Detects / Wa
 "T0" below is when the PIN was created, i.e. when the player was called for the check. **"In the window"** means
 from 30 minutes before T0 onwards (`QUIRK_RECENT_WINDOW_MINUTES`): players often clean up right before they are
 called, so traces from that window count as harshly as traces during the check. Older history of the journals is
-context only. Sources: the old
-checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
+context only.
+
+**Inactive threats.** A named cheat (Nursultan, a loader, a cleaner...) whose trace is more than 7 days older than T0,
+or whose trace keeps no time (MuiCache, Compatibility Assistant, a Recycle Bin item without a date), is still listed
+with the detects but marked **inactive threat** (moon icon) and scored like a warning: on its own it makes the player
+suspicious, not a cheater. Any recent trace of the same cheat elsewhere is an active detect as usual. Generic evidence
+(a program disguised as a data file, a system binary name outside Windows) goes inactive only when its run is known to
+be older than 7 days; with no time it stays active. Applies to execution traces (Prefetch, BAM, UserAssist, MuiCache,
+Compatibility Assistant, PCA), journal records, Recycle Bin items, file-dialog / Run / WinRAR history (by the key's
+last write), Defender detection events and deleted traced files. Tampering (renamed or deleted prefetch files, cleared
+logs) is never inactive, and neither is anything present right now (running processes, files on disk, memory, the JVM
+probe, mods).
+
+Sources: the old checker, the reviewed manuals ([Oreon SS](proposals/oreon-ss.md), [Guide 6.0](proposals/guide-6.0.md)).
 
 ## Agent integrity (server-side tamper checks)
 
@@ -58,14 +70,15 @@ root-partition CPUID privileges and is never flagged.
 | Check | Level |
 |---|---|
 | Cheat client name in the Minecraft `--version` / `--gameDir` (the Windows account folder is ignored; in player-named instance folders only distinctive names count) | detect |
-| Running program disguised as a data file (`.png`, `.mp3`, `.txt`, …) | detect |
+| Running program disguised as a data file (`.png`, `.mp3`, `.txt`, …); a `.dll` / `.sys` / `.mui`-named image outside Windows system folders and Program Files ([dll-accounting.md](dll-accounting.md)) | detect |
 | Windows system binary name running outside `C:\Windows` | detect |
 | Invisible / bidirectional characters in a process file name | detect |
 | Process name matches a distinctive cheat/loader/cleaner name | detect |
 | Command line targets the running javaw PID (non-screenshare tool) | detect |
 | `-javaagent` / `-agentpath` not from a known launcher; launcher agents are accepted only by exact name plus location or launch context (authlib-injector, Modrinth `theseus.jar` with its main class, FTB App agents, Badlion `native-modules\badlion_js.dll`), see [launchers.md](launchers.md); cheat-named agent → detect | warning |
 | Debugger / memory editor running | warning |
-| Program with an unusual extension; standalone `java -jar` (launcher jars such as TLauncher, SKLauncher, ATLauncher, Technic exempt; cheat-named → detect) | warning / info |
+| Program with an unusual extension (`.ocx`, `.drv`, `.ax`, `.efi` follow the same location rule as `.dll`); standalone `java -jar` (launcher jars such as TLauncher, SKLauncher, ATLauncher, Technic exempt; cheat-named → detect) | warning / info |
+| Library-named image running from Program Files or a Windows system folder | info |
 
 ## Game internals (JVM probe)
 
@@ -168,29 +181,33 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | Check | Level |
 |---|---|
 | `.pf` whose header executable differs from its file name (Windows never renames them) | detect |
-| Program disguised as a data file was run | detect |
-| Cheat/loader/cleaner executable run within 14 days (in the window also detect) | detect |
+| Program disguised as a data file was run (a `.dll`-named image counts only outside Windows system folders and Program Files: its full path comes from the `.pf` references; with no resolvable path it stays detect) | detect |
+| Cheat/loader/cleaner executable run (more than 7 days before T0: inactive threat) | detect |
 | Java loaded a cheat-named jar/DLL | detect |
 | Prefetch folder recreated in the window | detect |
-| Same cheat executable run more than 14 days ago; Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot | warning |
+| Java loaded a DLL from a user folder; prefetch disabled / looks cleared / all files newer than boot | warning |
+| Library-named image in Program Files or a Windows system folder (a known vendor image, e.g. DiskInternals' `DiskInternals.Preview.dll`, in its own folder is quiet) | info |
 
 ## USN journal
 
 | Check | Level |
 |---|---|
-| Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted | detect |
+| Prefetch file renamed; cheat-named file renamed to hide it; cheat-named file created/deleted (more than 7 days before T0: inactive threat) | detect |
 | Executables/archives/mods deleted in the window (user folders, game folders, Recycle Bin, other drives; not updater/installer cleanup in Program Files, AppData or temp); ≥ 3 `.pf` deleted in the window; journal recreated in the window | detect |
 | Journal unavailable, mods deleted while Minecraft ran | warning |
 
 ## BAM, UserAssist, MuiCache, Compatibility Assistant, PCA (Windows 11)
 
-Shared rules for every execution trace:
+Shared rules for every execution trace. MuiCache and Compatibility Assistant keep no run time: a named cheat there is an
+inactive threat unless another trace shows a recent run. MuiCache resource references (`@shell32.dll,-21787`) are labels
+read from a DLL, not runs, and each program counts once (`.FriendlyAppName` and `.ApplicationCompany` are one entry).
 
 | Check | Level |
 |---|---|
-| Distinctive cheat/loader/cleaner name run (within 14 days or time unknown) | detect |
-| Program disguised as a data file; system binary name outside Windows; invisible characters | detect |
-| Same names run more than 14 days ago; unusual extension | warning |
+| Distinctive cheat/loader/cleaner name run (more than 7 days before T0 or time unknown: inactive threat) | detect |
+| Program disguised as a data file (`.dll` / `.sys` / `.mui` only outside Windows system folders and Program Files); system binary name outside Windows; invisible characters (run known to be more than 7 days old: inactive threat) | detect |
+| Unusual extension | warning |
+| Library-named program in Program Files | info |
 | Generic cheat word as the whole name (`impact.exe`) | info |
 | BAM unreadable or empty | warning |
 
@@ -198,7 +215,7 @@ Shared rules for every execution trace:
 
 | Check | Level |
 |---|---|
-| Cheat-named file; executables/archives deleted in the window | detect |
+| Cheat-named file (deleted more than 7 days before T0: inactive threat); executables/archives deleted in the window | detect |
 | Recycle Bin changed in the window | warning |
 | Mod jar deleted | info |
 
@@ -206,7 +223,7 @@ Shared rules for every execution trace:
 
 | Check | Level |
 |---|---|
-| EventLog/PcaSvc/DPS/bam restarted or stopped in the window; event log cleared in the window; event log service stopped without reboot in the window; Defender detected a cheat-named file | detect |
+| EventLog/PcaSvc/DPS/bam restarted or stopped in the window; event log cleared in the window; event log service stopped without reboot in the window; Defender detected a cheat-named file (more than 7 days before T0: inactive threat) | detect |
 | EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; system time changed in the window | warning |
 | SysMain/DiagTrack disabled, log clears before the window, other Defender detections | info |
 
@@ -214,7 +231,7 @@ Shared rules for every execution trace:
 
 | Check | Level |
 |---|---|
-| Cheat-named file in file-dialog history, recent documents, Run dialog, WinRAR history; Defender exclusion for a cheat file | detect |
+| Cheat-named file in file-dialog history, recent documents, Run dialog, WinRAR history (key last written more than 7 days before T0: inactive threat); Defender exclusion for a cheat file | detect |
 | DLL picked in a file dialog in the window | detect |
 | Defender exclusion covering game/download folders; prefetch disabled | warning |
 | DLL picked in a file dialog earlier; other Defender exclusions | info |
@@ -257,7 +274,7 @@ ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` an
 
 | Check | Level |
 |---|---|
-| Cheat-named program that was run and is now deleted; cheat-named file loaded by Java and now deleted | detect |
+| Cheat-named program that was run and is now deleted; cheat-named file loaded by Java and now deleted (last recorded run more than 7 days before T0 or unknown: inactive threat) | detect |
 | Other file loaded by Java that no longer exists (not launcher per-launch files: Modrinth `theseus.jar`, extracted natives) | warning |
 | Executed files that no longer exist | info |
 

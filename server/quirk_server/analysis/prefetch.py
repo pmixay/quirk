@@ -55,11 +55,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
         exe_part = pf_exe_part(fname)
         header = (f.get("exe_name") or "").strip()
         last = max(f.get("last_runs_unix") or [0]) or f.get("modified_unix")
-        reasons: list[tuple[str, str, str]] = []
+        old = a.inactive(last)  # named cheat not run in the 7 days before the PIN: an inactive threat
+        stale = a.stale(last)  # generic evidence: inactive only when known to be old
+        reasons: list[tuple[str, str, str, bool]] = []
         if header and exe_part:
             h, n = header.upper(), exe_part.upper()
             if not (h == n or (len(h) >= 29 and n.startswith(h)) or (len(n) >= 29 and h.startswith(n))):
-                reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname}, Windows never renames prefetch files"))
+                reasons.append(("detect", "Renamed prefetch file", f"header says {header!r} but the file is named {fname}, Windows never renames prefetch files", False))
         exe_name = header or exe_part
         cls = extension_class(exe_name)
         if cls == "library":
@@ -69,30 +71,28 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 v = judge_library_image(image, process_image=True)
                 if v.severity:
                     title, _ = verdict_title(v, image)
-                    reasons.append((v.severity, title, f"{image}, {fname}"))
+                    reasons.append((v.severity, title, f"{image}, {fname}", False))
             elif exe_name.lower() in VENDOR_LIBRARY_IMAGES:
                 reasons.append(("warning", f"Known vendor program with a {extension(exe_name)} name ran, location unknown",
-                                f"{exe_name}, {fname}"))
+                                f"{exe_name}, {fname}", False))
             else:  # location unknown: judged as before, like a user-folder image
                 v = judge_library_image(exe_name, process_image=True)
                 title, _ = verdict_title(v, exe_name)
-                reasons.append((v.severity, title, f"{exe_name}, {fname}"))
+                reasons.append((v.severity, title, f"{exe_name}, {fname}", False))
         elif cls == "data":
-            reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name}, {fname}"))
+            reasons.append(("detect", f"Program disguised as a {extension(exe_name)} file was run", f"{exe_name}, {fname}", False))
         elif cls == "unusual":
-            reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name}, {fname}"))
+            reasons.append(("warning", f"Program with an unusual extension was run ({extension(exe_name)})", f"{exe_name}, {fname}", False))
         if has_invisible_chars(fname):
-            reasons.append(("detect", "Invisible characters in a program name", fname))
+            reasons.append(("detect", "Invisible characters in a program name", fname, False))
         for hit in match_exec_name(exe_name):
             if hit.severity == "detect":
-                recent = last and last >= a.since - 14 * DAY
                 during = last and last >= a.since
-                sev = "detect" if during else ("detect" if recent else "warning")
                 when = f"last run {fmt_ts(last)} UTC" if last else "run time unknown"
-                title = f"{hit.label} was run" + (f" {RECENT}" if during else "" if recent else " (more than 14 days ago)")
-                reasons.append((sev, title, f"{exe_name}, {when}, {fname}"))
+                title = f"{hit.label} was run" + (f" {RECENT}" if during else "")
+                reasons.append(("detect", title, f"{exe_name}, {when}, {fname}", True))
             else:
-                reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name}, {fname}"))
+                reasons.append(("info", f"Program with a generic cheat name ({hit.token})", f"{exe_name}, {fname}", False))
 
         if _JAVA_PF.match(fname):
             for ref in f.get("references") or []:
@@ -110,13 +110,16 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 elif low.endswith(".jar") and not any(d in low for d in _KNOWN_JAR_DIRS):
                     note = "jar outside launcher/mod folders"
                 if sev:
-                    rep.add(sev, f"Java loaded {basename(path)}", f"{note}: {path} (via {fname})", "java")
+                    rep.add(sev, f"Java loaded {basename(path)}", f"{note}: {path} (via {fname}, last run {fmt_ts(last)} UTC)",
+                            "java", old and sev == "detect")
                 if note:
                     java_refs.append([fname, path, note])
 
-        for sev, title, why in reasons:
+        for sev, title, why, named in reasons:
             if sev != "info" or title.startswith("Library-named"):
-                rep.add(sev, title, why, "execution")
+                # A renamed .pf is tampering with the evidence, never inactive.
+                inactive = sev == "detect" and title != "Renamed prefetch file" and (old if named else stale)
+                rep.add(sev, title, why, "execution", inactive)
         if reasons:
             flagged.append([fname, header, fmt_ts(last), f.get("run_count"), "; ".join(r[1] for r in reasons)])
 
