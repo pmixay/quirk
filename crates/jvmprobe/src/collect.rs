@@ -8,17 +8,31 @@
 //! `InstrumentationImpl` instances (only when one is loaded), and thread
 //! stacks come from `GetAllStackTraces`. Nothing is redefined, retransformed
 //! or suspended.
+//!
+//! Signs of a cheat that hides inside the game: hooks on the JNI / JVMTI
+//! tables (`integrity`), hidden classes that are not lambdas, frames of
+//! methods whose class was redefined while running, classes whose jar was
+//! deleted after loading, and game classes that call into classes defined
+//! from memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr::null_mut;
 use std::time::Instant;
 
 use aho_corasick::AhoCorasick;
-use quirk_proto::probe::{JvmProbeReport, LoaderInfo, PackageInfo, ProbeRequest, SignatureHit, ThreadInfo, TransformerInfo};
+use quirk_proto::probe::{
+    HiddenClass, HookRef, JvmProbeReport, LoaderInfo, ObsoleteFrame, PackageInfo, ProbeRequest, SignatureHit, ThreadInfo, TransformerInfo,
+};
 
 use crate::ffi::*;
 
-pub const PROBE_VERSION: u32 = 1;
+pub const PROBE_VERSION: u32 = 2;
+const MAX_HIDDEN: usize = 2000;
+const MAX_MEMORY_CLASSES: usize = 50_000;
+const MAX_HOOK_REFS: usize = 200;
+const MAX_OBSOLETE: usize = 100;
+/// The hook-reference pass has its own budget.
+const HOOK_BUDGET_MS: u128 = 10_000;
 const PROBE_TAG: jlong = 0x5152_4b50; // "QRKP"
 const CONTEXT: usize = 48;
 
@@ -84,6 +98,11 @@ pub unsafe fn collect(vm: RawIface, req: &ProbeRequest) -> JvmProbeReport {
     let jni = Jni(env);
     let ti = Ti(ti);
     report.timings.push(("attach".into(), start.elapsed().as_millis() as u64));
+    if req.check_interfaces {
+        let t = Instant::now();
+        report.interfaces = crate::integrity::check(vm.0, env, ti.0, jni.version(), ti.version() as u32);
+        report.timings.push(("interfaces".into(), t.elapsed().as_millis() as u64));
+    }
     let mut c = Collector::new(jni, ti, req, report);
     c.run();
     let mut report = c.finish();
@@ -124,6 +143,8 @@ struct Collector<'a> {
     hits_per_sig: HashMap<u32, u32>,
     instrumentation: jobject,
     started: Instant,
+    /// Internal names (`pkg/Name`) of classes defined from memory.
+    memory_classes: HashSet<String>,
 }
 
 impl<'a> Collector<'a> {
@@ -178,6 +199,7 @@ impl<'a> Collector<'a> {
             hits_per_sig: HashMap::new(),
             instrumentation: null_mut(),
             started: Instant::now(),
+            memory_classes: HashSet::new(),
         }
     }
 
@@ -186,6 +208,11 @@ impl<'a> Collector<'a> {
         let t = Instant::now();
         self.classes();
         self.report.timings.push(("classes".into(), t.elapsed().as_millis() as u64));
+        if self.req.find_hook_refs && !self.memory_classes.is_empty() && self.caps.has(CAN_GET_CONSTANT_POOL) {
+            let t = Instant::now();
+            self.hook_refs();
+            self.report.timings.push(("hook_refs".into(), t.elapsed().as_millis() as u64));
+        }
         let t = Instant::now();
         self.agents();
         self.report.timings.push(("agents".into(), t.elapsed().as_millis() as u64));
@@ -212,6 +239,15 @@ impl<'a> Collector<'a> {
         let mut sources: Vec<(String, u32)> = self.sources.drain().collect();
         sources.sort_by_key(|(_, i)| *i);
         self.report.sources = sources.into_iter().map(|(s, _)| s).collect();
+        // a jar deleted after its classes were loaded (self-cleaning injectors)
+        self.report.missing_sources = self
+            .report
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| file_path_of(s).is_some_and(|p| !p.exists()))
+            .map(|(i, _)| i as u32)
+            .collect();
         self.report
     }
 
@@ -229,7 +265,9 @@ impl<'a> Collector<'a> {
         let system = jni.find_class(c"java/lang/System");
         let get_prop = jni.static_method(system, c"getProperty", c"(Ljava/lang/String;)Ljava/lang/String;");
         for k in PROPERTIES {
-            let Ok(ck) = std::ffi::CString::new(*k) else { continue };
+            let Ok(ck) = std::ffi::CString::new(*k) else {
+                continue;
+            };
             let mut value = self.ti.property(&ck);
             if value.is_none() {
                 if let Some(m) = get_prop {
@@ -397,7 +435,9 @@ impl<'a> Collector<'a> {
         if status & (JVMTI_CLASS_STATUS_ARRAY | JVMTI_CLASS_STATUS_PRIMITIVE) != 0 {
             return;
         }
-        let Some(sig) = self.ti.class_signature(cls) else { return };
+        let Some(sig) = self.ti.class_signature(cls) else {
+            return;
+        };
         if !sig.starts_with('L') {
             return;
         }
@@ -414,7 +454,8 @@ impl<'a> Collector<'a> {
             self.instrumentation = self.jni.new_global(cls);
             self.report.agents.instrumentation_loaded = true;
         }
-        let jdk = (loader == 0 || self.platform_loaders.contains(&loader)) && self.req.jdk_prefixes.iter().any(|p| dotted.starts_with(p.as_str()));
+        let jdk = (loader == 0 || self.platform_loaders.contains(&loader))
+            && self.req.jdk_prefixes.iter().any(|p| dotted.starts_with(p.as_str()));
         let source = if hidden || jdk || loader == 0 { None } else { self.source_of(cls) };
         let (pkg, simple) = if hidden {
             (package_of_hidden(&dotted), String::new())
@@ -433,10 +474,17 @@ impl<'a> Collector<'a> {
                 self.report.packages.len() - 1
             }
         };
+        let generated = self.req.generated_markers.iter().any(|m| dotted.contains(m.as_str()));
         if hidden {
             self.report.packages[idx].hidden += 1;
+            if !generated && !jdk && self.report.hidden_classes.len() < MAX_HIDDEN {
+                self.report.hidden_classes.push(HiddenClass { name: dotted.clone(), loader });
+            }
         } else {
             self.report.packages[idx].classes.push(simple);
+            if source.is_none() && loader != 0 && !jdk && !generated && self.memory_classes.len() < MAX_MEMORY_CLASSES {
+                self.memory_classes.insert(internal.to_string());
+            }
         }
         if let Some(l) = self.report.loaders.get_mut(loader as usize) {
             l.classes += 1;
@@ -447,7 +495,9 @@ impl<'a> Collector<'a> {
     }
 
     unsafe fn scan_constant_pool(&mut self, cls: jclass, name: &str, loader: u32, source: Option<u32>) {
-        let Ok((p, len)) = self.ti.constant_pool(cls) else { return };
+        let Ok((p, len)) = self.ti.constant_pool(cls) else {
+            return;
+        };
         self.report.classes_scanned += 1;
         if p.is_null() || len == 0 {
             self.ti.deallocate(p);
@@ -477,6 +527,97 @@ impl<'a> Collector<'a> {
             }
         }
         self.ti.deallocate(p);
+    }
+
+    // -- hooks into game code -------------------------------------------------
+
+    /// Game classes whose constant pool names a class defined from memory:
+    /// a cheat that patched calls to its own code into the game.
+    unsafe fn hook_refs(&mut self) {
+        let mut names: Vec<&String> = self.memory_classes.iter().collect();
+        names.sort();
+        let patterns: Vec<Vec<u8>> = names
+            .iter()
+            .filter(|n| n.len() <= 0xFFFF)
+            .map(|n| {
+                // exact CONSTANT_Utf8 entry: tag 1, big-endian length, bytes
+                let mut p = vec![1u8, (n.len() >> 8) as u8, n.len() as u8];
+                p.extend_from_slice(n.as_bytes());
+                p
+            })
+            .collect();
+        let targets: Vec<String> = names.iter().map(|n| n.replace('/', ".")).collect();
+        let Ok(ac) = AhoCorasick::new(&patterns) else {
+            return;
+        };
+        let (n, arr) = match self.ti.loaded_classes() {
+            Ok(x) => x,
+            Err(_) => return,
+        };
+        let started = Instant::now();
+        let mut per_target: HashMap<usize, u32> = HashMap::new();
+        for i in 0..n.max(0) as usize {
+            let cls = *arr.add(i);
+            if self.report.hook_refs.len() < MAX_HOOK_REFS && started.elapsed().as_millis() < HOOK_BUDGET_MS {
+                self.hook_class(cls, &ac, &targets, &mut per_target);
+            }
+            self.jni.delete_local(cls);
+        }
+        self.ti.deallocate(arr);
+        if started.elapsed().as_millis() >= HOOK_BUDGET_MS {
+            self.report.truncated = true;
+            self.report.warnings.push("hook reference scan stopped at its time budget".into());
+        }
+    }
+
+    unsafe fn hook_class(&mut self, cls: jclass, ac: &AhoCorasick, targets: &[String], per_target: &mut HashMap<usize, u32>) {
+        if self.ti.class_status(cls) & (JVMTI_CLASS_STATUS_ARRAY | JVMTI_CLASS_STATUS_PRIMITIVE) != 0 {
+            return;
+        }
+        let Some(sig) = self.ti.class_signature(cls) else {
+            return;
+        };
+        let Some(internal) = sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')) else {
+            return;
+        };
+        if internal.contains('.') || self.memory_classes.contains(internal) {
+            return; // hidden, or itself defined from memory
+        }
+        let dotted = internal.replace('/', ".");
+        let game = self.req.game_prefixes.iter().any(|p| if p.is_empty() { !dotted.contains('.') } else { dotted.starts_with(p.as_str()) });
+        if !game {
+            return;
+        }
+        let loader_obj = self.ti.class_loader(cls);
+        let loader = self.loader_id(loader_obj);
+        self.jni.delete_local(loader_obj);
+        if loader == 0 {
+            return;
+        }
+        let Ok((p, len)) = self.ti.constant_pool(cls) else {
+            return;
+        };
+        if p.is_null() || len == 0 {
+            self.ti.deallocate(p);
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(p, len);
+        let mut found: Vec<usize> = ac.find_iter(bytes).map(|m| m.pattern().as_usize()).collect();
+        self.ti.deallocate(p);
+        found.sort_unstable();
+        found.dedup();
+        if found.is_empty() {
+            return;
+        }
+        let source = self.source_of(cls);
+        for t in found {
+            let n = per_target.entry(t).or_insert(0);
+            if *n >= 5 || self.report.hook_refs.len() >= MAX_HOOK_REFS {
+                continue;
+            }
+            *n += 1;
+            self.report.hook_refs.push(HookRef { class: dotted.clone(), loader, source, target: targets[t].clone() });
+        }
     }
 
     // -- Java agents ----------------------------------------------------------
@@ -515,8 +656,12 @@ impl<'a> Collector<'a> {
             let inst = *objs.add(i);
             let icls = jni.object_class(inst);
             for (field, retransform) in [("mTransformerManager", false), ("mRetransfomableTransformerManager", true)] {
-                let Ok(fname) = std::ffi::CString::new(field) else { continue };
-                let Some(fid) = jni.field(icls, &fname, c"Lsun/instrument/TransformerManager;") else { continue };
+                let Ok(fname) = std::ffi::CString::new(field) else {
+                    continue;
+                };
+                let Some(fid) = jni.field(icls, &fname, c"Lsun/instrument/TransformerManager;") else {
+                    continue;
+                };
                 let mgr = jni.get_object_field(inst, fid);
                 if mgr.is_null() {
                     continue;
@@ -582,6 +727,7 @@ impl<'a> Collector<'a> {
             }
         };
         let mut names: HashMap<usize, String> = HashMap::new();
+        let mut obsolete: HashMap<usize, bool> = HashMap::new();
         for i in 0..(n.max(0) as usize).min(self.req.max_threads as usize) {
             let si = &*infos.add(i);
             let mut t = ThreadInfo { state: si.state, ..Default::default() };
@@ -599,6 +745,19 @@ impl<'a> Collector<'a> {
             for f in 0..si.frame_count.max(0) as usize {
                 let m = (*si.frame_buffer.add(f)).method;
                 let key = m as usize;
+                let old = *obsolete.entry(key).or_insert_with(|| self.ti.is_method_obsolete(m));
+                if old && self.report.obsolete_frames.len() < MAX_OBSOLETE {
+                    let method = match names.get(&key) {
+                        Some(s) => s.clone(),
+                        None => {
+                            let cls = self.ti.method_class(m);
+                            let cname = self.ti.class_signature(cls).map(|s| binary_name(&s)).unwrap_or_default();
+                            jni.delete_local(cls);
+                            format!("{cname}.{}", self.ti.method_name(m).unwrap_or_default())
+                        }
+                    };
+                    self.report.obsolete_frames.push(ObsoleteFrame { thread: t.name.clone(), method });
+                }
                 if let Some(s) = names.get(&key) {
                     t.frames.push(s.clone());
                     continue;
@@ -635,6 +794,38 @@ fn package_of_hidden(dotted: &str) -> String {
         Some(i) => base[..i].to_string(),
         None => String::new(),
     }
+}
+
+/// Local file behind a code source URL (`file:/C:/x/a.jar`,
+/// `jar:file:/C:/x/a.jar!/`), percent-decoded. Other schemes: `None`.
+pub fn file_path_of(url: &str) -> Option<std::path::PathBuf> {
+    let mut u = url.strip_prefix("jar:").unwrap_or(url);
+    if let Some(i) = u.find("!/") {
+        u = &u[..i];
+    }
+    let rest = u.strip_prefix("file:")?;
+    let rest = rest.trim_start_matches('/');
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let path = String::from_utf8(out).ok()?;
+    let windows_drive = path.len() >= 2 && path.as_bytes()[1] == b':';
+    let path = if windows_drive { path } else { format!("/{path}") };
+    if path.trim_matches('/').is_empty() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(path))
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -691,6 +882,16 @@ mod tests {
         assert_eq!(package_of_hidden("net.foo.Bar$$Lambda.0x0000000801001000"), "net.foo");
         assert_eq!(package_of_hidden("java.lang.invoke.LambdaForm$MH.0x0000000801002400"), "java.lang.invoke");
         assert_eq!(package_of_hidden("Main$$Lambda$1.0x1"), "");
+    }
+
+    #[test]
+    fn code_source_paths() {
+        assert_eq!(file_path_of("file:/C:/Users/Bob/a%20b.jar").unwrap(), std::path::PathBuf::from("C:/Users/Bob/a b.jar"));
+        assert_eq!(file_path_of("jar:file:/C:/x/mod.jar!/").unwrap(), std::path::PathBuf::from("C:/x/mod.jar"));
+        assert_eq!(file_path_of("file:///tmp/x.jar").unwrap(), std::path::PathBuf::from("/tmp/x.jar"));
+        assert_eq!(file_path_of("file:/C:/Users/%D0%98%D0%B2%D0%B0%D0%BD/x.jar").unwrap(), std::path::PathBuf::from("C:/Users/Иван/x.jar"));
+        assert!(file_path_of("union:/C:/x.jar%23123!/").is_none());
+        assert!(file_path_of("jrt:/java.base").is_none());
     }
 
     #[test]

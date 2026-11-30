@@ -153,6 +153,11 @@ impl Vm {
 pub struct Jni(pub RawIface);
 
 impl Jni {
+    /// `GetVersion`: the JNI version (`0x00150000` on Java 21).
+    pub unsafe fn version(&self) -> jint {
+        let f: unsafe extern "system" fn(RawIface) -> jint = slot(self.0, 4);
+        f(self.0)
+    }
     pub unsafe fn find_class(&self, name: &CStr) -> jclass {
         let f: unsafe extern "system" fn(RawIface, *const c_char) -> jclass = slot(self.0, 6);
         let c = f(self.0, name.as_ptr());
@@ -413,6 +418,13 @@ impl Ti {
             return None;
         }
         Some(self.take_string(name))
+    }
+    /// `IsMethodObsolete`: the method belongs to a class version that was
+    /// redefined or retransformed while the method was running.
+    pub unsafe fn is_method_obsolete(&self, m: jmethodID) -> bool {
+        let f: unsafe extern "system" fn(RawIface, jmethodID, *mut jboolean) -> TiResult = slot(self.0, 90);
+        let mut b: jboolean = 0;
+        f(self.0, m, &mut b) == 0 && b != 0
     }
     pub unsafe fn method_class(&self, m: jmethodID) -> jclass {
         let f: unsafe extern "system" fn(RawIface, jmethodID, *mut jclass) -> TiResult = slot(self.0, 64);

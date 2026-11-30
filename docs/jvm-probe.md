@@ -14,6 +14,11 @@ redefined, retransformed or suspended, and the library is unloaded when it is do
 | Java agents and the class transformers they registered | heap walk for `sun.instrument.InstrumentationImpl` (only when it is loaded), then its transformer lists | agents attached at runtime, transformers with no jar behind them |
 | Every thread's stack (24 frames) | `GetAllStackTraces` | which flagged code is running |
 | JVM properties (version, command, boot class path appends, agent-related keys) | JVMTI system properties, `System.getProperty` | boot class path changes |
+| The JavaVM, JNIEnv and jvmtiEnv function tables | every entry must point into the JVM library (the one holding most entries: `jvm.dll`, or OpenJ9's VM library) and no entry point may start with a jump out of it (`jmp rel32/rel8`, `jmp [rip+x]`, `mov rax/r11, imm64; jmp`, `push; ret`), following jumps through code caves | hooks a cheat placed to hide from tools like this one |
+| Game classes whose constant pool names a class defined from memory | a second pass over `net.minecraft`, `com.mojang` and default-package classes, matching exact `CONSTANT_Utf8` entries of the memory-defined class names | calls patched into game code |
+| Obsolete methods on thread stacks | `IsMethodObsolete` on every frame | classes redefined or retransformed while running |
+| Hidden classes that are not lambdas / method handles | class signatures (`pkg/Name.0x...`) against the generated-class markers | code hidden from `Class.forName` |
+| Code sources whose file no longer exists | the URL's local path, checked inside the game | jars deleted after loading |
 
 On a test JVM with ~900 classes the whole run takes under 10 ms. A modded game has 30 to 60 thousand classes; the
 constant-pool scan has a 20 s budget (classes are still listed after it), and the agent abandons the probe after 90 s.
@@ -35,12 +40,13 @@ the probe's own thread (`quirk-probe`).
 
 ## Can it replace memory scanning?
 
-Partly, and that is how it is wired now:
+No, they complement each other:
 
-- **Replaced:** the signature search. For a process the probe inspected, the memory scan no longer searches the
-  heap for signatures (`skip_signature_pids`). The probe matches the same signatures in the constant pools of the
-  classes that are actually loaded, which is faster, cannot be confused by chat messages or server MOTDs, and says
-  which class, loader and jar each hit belongs to.
+- **Both search the signatures.** The probe matches them in the constant pools of the classes that are actually
+  loaded and says which class, loader and jar each hit belongs to. The memory scan still searches the whole heap of
+  the game (it used to skip processes the probe inspected): obfuscated clients keep their strings
+  encrypted in their class files and decrypt them at runtime, so only the heap and native memory hold the readable
+  text.
 - **Kept:** the native checks (manually mapped PE images, modules hidden from the module list, injected code that
   references JNI or JVM attach APIs, loaded and recently unloaded cheat DLLs, window titles). They look at the process
   from outside, below the JVM, where injected native code lives, and a cheat in the same process could lie to an
@@ -55,8 +61,11 @@ See "Game internals (JVM probe)" in [detections.md](detections.md).
 ## Limits and next steps
 
 - 64-bit Java only for now (32-bit needs a 32-bit probe build and WOW64-aware injection).
-- A cheat already in the process could hook JVMTI or JNI to hide itself; cross-checks against the outside memory view
-  are future work.
+- A cheat already in the process can hook JVMTI or JNI to hide itself. The probe checks the function tables and their
+  entry points (a hook there is a detection by itself); hooks deeper inside the JVM are not checked yet, and
+  cross-checks against the outside memory view are future work.
+- A class defined with a forged code source (pointing at a legit jar that does not contain it) is not caught yet:
+  the next step is to check that each class's jar actually contains it.
 - The lists of known class loaders, generated class names and trusted client namespaces
   (`server/quirk_server/jvm_signatures.py`) should be tuned from real reports of Fabric, Forge, NeoForge, Lunar,
   Badlion, LabyMod and Feather games.

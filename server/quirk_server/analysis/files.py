@@ -14,12 +14,15 @@ from .. import launchers
 from .. import signatures as sig
 from ..report import StageReport
 from .bam import judge_executed
-from .common import Anchors, fmt_ts
+from .common import Anchors, fmt_ts, in_user_dir
 from .context import AnalysisContext
+from .names import match_exec_name
 from .processes import CLIENT_VERSION_TOKENS
 
 #: Package/class markers that only appear when a cheat client is loaded.
 CHEAT_CODE_MARKERS = tuple(s.pattern for s in sig.MEMORY_SIGNATURES if s.exact and ("/" in s.pattern or "." in s.pattern))
+#: Java 21+ (JEP 451) prints this when an agent is loaded into a running JVM.
+_DYNAMIC_AGENT = re.compile(r"A (Java|JVMTI) agent has been loaded dynamically \(([^)\r\n]+)\)")
 _LOCAL_CONNECT = re.compile(r"Connecting to (127\.\d+\.\d+\.\d+|localhost|0\.0\.0\.0)[, ]", re.IGNORECASE)
 _SETTING_USER = re.compile(r"Setting user: (\S+)")
 _PCA_PATH = re.compile(r"[A-Za-z]:\\[^|\r\n\"]+")
@@ -31,6 +34,13 @@ def _pca_time(text: str) -> int | None:
         return int(datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC).timestamp())
     except ValueError:
         return None
+
+
+def _agent_path(where: str) -> str:
+    """``file:/C:/x/a.jar`` -> ``C:\\x\\a.jar``; plain paths unchanged."""
+    from .jvm import source_path
+
+    return source_path(where.strip()) if where.strip().startswith(("file:", "jar:")) else where.strip()
 
 
 def _text(blob: dict) -> str:
@@ -112,6 +122,14 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 if marker in text:
                     rep.add("detect", "Cheat client code in a Minecraft log", f"'{marker}' in {path}", "logs")
                     break
+            for kind, where in dict.fromkeys(_DYNAMIC_AGENT.findall(text)):
+                agent = _agent_path(where)
+                if launchers.is_transient_launcher_file(agent):
+                    continue
+                cheat = any(h.severity == "detect" for h in match_exec_name(agent.replace("/", "\\").rsplit("\\", 1)[-1]))
+                sev = "detect" if cheat or in_user_dir(agent) else "warning"
+                rep.add(sev, f"{kind} agent was loaded into the running game",
+                        f"{agent} (logged in {path}). Injectors load cheats this way; launchers add their agents at start instead.", "agent")
             m = _LOCAL_CONNECT.search(text)
             if m:
                 rep.add("warning", "Game connected through a local proxy",

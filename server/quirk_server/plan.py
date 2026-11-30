@@ -162,7 +162,7 @@ def game_pids(ctx: AnalysisContext) -> list[int]:
 def _jvm_probe(ctx: AnalysisContext) -> dict | None:
     import base64
 
-    from .jvm_signatures import JDK_PREFIXES
+    from .jvm_signatures import GAME_PREFIXES, GENERATED_CLASS_MARKERS, JDK_PREFIXES
 
     pids = game_pids(ctx)
     if not pids:
@@ -173,6 +173,10 @@ def _jvm_probe(ctx: AnalysisContext) -> dict | None:
         "request": {
             "signatures": [{"id": wid, "pattern": base64.b64encode(p).decode()} for wid, _, p in memory_signature_table()],
             "jdk_prefixes": list(JDK_PREFIXES),
+            "generated_markers": list(GENERATED_CLASS_MARKERS),
+            "game_prefixes": list(GAME_PREFIXES),
+            "check_interfaces": True,
+            "find_hook_refs": True,
             "scan_constant_pools": True,
             "inspect_agents": True,
             "max_hits_per_signature": 20,
@@ -183,12 +187,6 @@ def _jvm_probe(ctx: AnalysisContext) -> dict | None:
         },
         "timeout_ms": 90_000,
     }
-
-
-def probed_pids(ctx: AnalysisContext) -> list[int]:
-    """Processes the JVM probe inspected successfully."""
-    return [p["pid"] for p in (ctx.stage_raw("jvm_probe") or {}).get("processes") or []
-            if isinstance(p, dict) and (p.get("report") or {}).get("ok")]
 
 
 def _memory(ctx: AnalysisContext) -> dict | None:
@@ -213,8 +211,10 @@ def _memory(ctx: AnalysisContext) -> dict | None:
         "context_bytes": 48,
         "chunk_bytes": 4 * 1024 * 1024,
         "threads": 8,
-        # the probe already searched these processes' classes for the signatures
-        "skip_signature_pids": probed_pids(ctx),
+        # The game's heap is searched even when the probe inspected it: the
+        # probe only sees constant pools, while obfuscated clients decrypt
+        # their strings at runtime (only the heap and native memory hold them).
+        "skip_signature_pids": [],
     }
 
 

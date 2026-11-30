@@ -593,3 +593,17 @@ def test_agent_in_launcher_configs_is_flagged(ctx):
     got = [(f.severity, f.title) for f in rep.findings]
     assert got.count(("warning", "Launcher profile adds a Java agent")) == 3, got
     assert ("detect", "Launcher profile uses a cheat client version") in got
+
+
+def test_agent_loaded_into_the_running_game_is_logged(ctx):
+    """Java 21+ prints a warning when an agent is loaded dynamically (JEP 451)."""
+    path = f"{APPDATA}\\.minecraft\\logs\\latest.log"
+    text = ("[12:00:01] [Render thread/INFO]: Setting user: Steve\n"
+            "[12:03:14] [Attach Listener/INFO] [STDERR]: WARNING: A Java agent has been loaded dynamically "
+            "(file:/C:/Users/steve/AppData/Local/Temp/a8f3e1.jar)\n"
+            "WARNING: A JVMTI agent has been loaded dynamically (C:\\Program Files\\Tool\\agent.dll)\n")
+    rep = files_analysis.analyze({"files": [_blob(path, text)]}, ctx)
+    got = {(f.severity, f.title) for f in rep.findings if "loaded into the running game" in f.title}
+    assert got == {("detect", "Java agent was loaded into the running game"), ("warning", "JVMTI agent was loaded into the running game")}
+    f = next(f for f in rep.findings if f.title.startswith("Java agent was loaded"))
+    assert "C:\\Users\\steve\\AppData\\Local\\Temp\\a8f3e1.jar" in f.detail

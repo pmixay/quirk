@@ -325,7 +325,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("quirk-inject-{}-{}", std::process::id(), home.file_name().unwrap().to_string_lossy()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        for dir in ["cheat", "legit", "agent", "main"] {
+        for dir in ["cheat", "legit", "agent", "main", "redef"] {
             std::fs::create_dir_all(tmp.join(dir)).unwrap(); // javac 8 does not create -d
             let files: Vec<PathBuf> =
                 std::fs::read_dir(src.join(dir)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "java")).collect();
@@ -333,6 +333,7 @@ mod tests {
         }
         run(Command::new(bin("jar")).arg("cf").arg(tmp.join("legit.jar")).arg("-C").arg(tmp.join("legit")).arg("."));
         run(Command::new(bin("jar")).arg("cfm").arg(tmp.join("agent.jar")).arg(src.join("agent/MANIFEST.MF")).arg("-C").arg(tmp.join("agent")).arg("."));
+        std::fs::copy(tmp.join("legit.jar"), tmp.join("gone.jar")).unwrap();
         let mut child = Command::new(bin("java"))
             .arg(format!("-javaagent:{}", tmp.join("agent.jar").display()))
             .arg("-cp")
@@ -340,6 +341,8 @@ mod tests {
             .arg("quirktest.ProbeTarget")
             .arg(tmp.join("cheat"))
             .arg(tmp.join("legit.jar"))
+            .arg(tmp.join("redef"))
+            .arg(tmp.join("gone.jar"))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -355,6 +358,8 @@ mod tests {
                     ByteSig { id: 2, pattern: b"LiquidBounce b".to_vec() },
                 ],
                 jdk_prefixes: ["java.", "javax.", "jdk.", "sun.", "com.sun."].iter().map(|s| s.to_string()).collect(),
+                generated_markers: ["$$Lambda", "LambdaForm$", "java.lang.invoke."].iter().map(|s| s.to_string()).collect(),
+                game_prefixes: vec!["quirktest.game.".to_string()],
                 ..serde_json::from_str("{}").unwrap()
             },
             timeout_ms: 60_000,
@@ -374,6 +379,13 @@ mod tests {
         assert!(r.agents.transformers.iter().any(|t| t.class == "quirktest.agent.TestAgent$TestTransformer"));
         let th = r.threads.iter().find(|t| t.name == "cheat-thread").expect("cheat thread");
         assert!(th.frames.iter().any(|f| f.ends_with("KillAura.run")), "{:?}", th.frames);
+        // jvm.dll's JNI / JVMTI tables and entry points: no false hooks on any Java version
+        assert!(r.interfaces.checked && r.interfaces.jvm_module.eq_ignore_ascii_case("jvm.dll"), "{:?}", r.interfaces);
+        assert!(r.interfaces.hooks.is_empty(), "{:?}", r.interfaces.hooks);
+        assert!(r.hook_refs.iter().any(|h| h.class == "quirktest.game.Hooked" && h.target.ends_with("combat.KillAura")), "{:?}", r.hook_refs);
+        assert!(r.obsolete_frames.iter().any(|f| f.method == "quirktest.Looper.spin"), "{:?}", r.obsolete_frames);
+        assert!(r.missing_sources.iter().any(|&i| r.sources[i as usize].ends_with("gone.jar")), "{:?}", r.sources);
+        assert!(r.hidden_classes.iter().all(|c| !c.name.contains("$$Lambda")), "{:?}", r.hidden_classes);
         let version = r.properties.iter().find(|(k, _)| k == "java.version").map(|(_, v)| v.clone()).unwrap_or_default();
         eprintln!("{}: Java {version}, {} classes, {} ms, timings {:?}", home.display(), r.classes_total, p.elapsed_ms, r.timings);
         let _ = std::fs::remove_dir_all(&tmp);

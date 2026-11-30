@@ -38,7 +38,9 @@ fn library() -> PathBuf {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut stack = vec![target];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let Ok(ft) = e.file_type() else { continue };
@@ -78,14 +80,25 @@ fn probe_inside_a_real_jvm() {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let javas = |dir: &str| -> Vec<PathBuf> {
-        std::fs::read_dir(src.join(dir)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "java")).collect()
+        std::fs::read_dir(src.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "java"))
+            .collect()
     };
-    for (dir, out) in [("cheat", "cheat"), ("legit", "legit"), ("agent", "agent"), ("main", "main")] {
+    for (dir, out) in [("cheat", "cheat"), ("legit", "legit"), ("agent", "agent"), ("main", "main"), ("redef", "redef")] {
         std::fs::create_dir_all(tmp.join(out)).unwrap(); // javac 8 does not create -d
         run(Command::new(&javac).arg("-d").arg(tmp.join(out)).args(javas(dir)));
     }
     run(Command::new(&jar).arg("cf").arg(tmp.join("legit.jar")).arg("-C").arg(tmp.join("legit")).arg("."));
-    run(Command::new(&jar).arg("cfm").arg(tmp.join("agent.jar")).arg(src.join("agent/MANIFEST.MF")).arg("-C").arg(tmp.join("agent")).arg("."));
+    run(Command::new(&jar)
+        .arg("cfm")
+        .arg(tmp.join("agent.jar"))
+        .arg(src.join("agent/MANIFEST.MF"))
+        .arg("-C")
+        .arg(tmp.join("agent"))
+        .arg("."));
+    std::fs::copy(tmp.join("legit.jar"), tmp.join("gone.jar")).unwrap();
 
     let mut child = Command::new(&java)
         .arg(format!("-javaagent:{}", tmp.join("agent.jar").display()))
@@ -94,6 +107,8 @@ fn probe_inside_a_real_jvm() {
         .arg("quirktest.ProbeTarget")
         .arg(tmp.join("cheat"))
         .arg(tmp.join("legit.jar"))
+        .arg(tmp.join("redef"))
+        .arg(tmp.join("gone.jar"))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -110,6 +125,8 @@ fn probe_inside_a_real_jvm() {
             ByteSig { id: 3, pattern: b"never-present-signature".to_vec() },
         ],
         jdk_prefixes: ["java.", "javax.", "jdk.", "sun.", "com.sun."].iter().map(|s| s.to_string()).collect(),
+        generated_markers: ["$$Lambda", "LambdaForm$", "java.lang.invoke."].iter().map(|s| s.to_string()).collect(),
+        game_prefixes: vec!["quirktest.game.".to_string()],
         ..serde_json::from_str("{}").unwrap()
     };
     let req_path = tmp.join("request.json");
@@ -142,9 +159,11 @@ fn probe_inside_a_real_jvm() {
     assert!(loader.source.is_some(), "the loader class itself comes from the main classpath");
 
     // The legit jar: a code source pointing at legit.jar.
-    let legit = r.packages.iter().find(|p| p.name == "com.example.legit").expect("legit package");
-    let src = &r.sources[legit.source.expect("legit source") as usize];
-    assert!(src.ends_with("legit.jar"), "{src}");
+    let legit = r
+        .packages
+        .iter()
+        .find(|p| p.name == "com.example.legit" && p.source.is_some_and(|s| r.sources[s as usize].ends_with("legit.jar")))
+        .expect("legit package with a code source pointing at legit.jar");
     assert_eq!(r.loaders[legit.loader as usize].class_name, "java.net.URLClassLoader");
 
     // Lambdas are hidden classes: counted, never listed as classes without a source.
@@ -154,7 +173,8 @@ fn probe_inside_a_real_jvm() {
 
     // Constant-pool signatures, attributed to the cheat classes only.
     let hits: Vec<_> = r.hits.iter().filter(|h| h.signature == 1).collect();
-    assert!(hits.iter().all(|h| h.class.starts_with("net.ccbluex.liquidbounce")), "{hits:?}");
+    // (and to the stand-in for a patched game class, whose constant pool names one)
+    assert!(hits.iter().all(|h| h.class.starts_with("net.ccbluex.liquidbounce") || h.class == "quirktest.game.Hooked"), "{hits:?}");
     assert!(r.hits.iter().any(|h| h.signature == 2 && h.class.ends_with("KillAura") && h.context.contains("LiquidBounce b100 KillAura")));
     assert!(!r.hits.iter().any(|h| h.signature == 3));
     assert!(r.classes_scanned > 0 && r.classes_scanned < r.classes_total, "JDK classes are not scanned");
@@ -170,6 +190,37 @@ fn probe_inside_a_real_jvm() {
     let th = r.threads.iter().find(|t| t.name == "cheat-thread").expect("cheat thread");
     assert!(th.frames.iter().any(|f| f == "net.ccbluex.liquidbounce.features.module.modules.combat.KillAura.run"), "{:?}", th.frames);
     assert!(r.threads.iter().any(|t| t.name == "main"));
+
+    // The JVM's own interfaces are intact.
+    let ifc = &r.interfaces;
+    assert!(ifc.checked, "{:?}", ifc.error);
+    assert!(ifc.jvm_module.contains("jvm"), "{}", ifc.jvm_module);
+    assert!(ifc.hooks.is_empty(), "{:?}", ifc.hooks);
+    assert!((233..=235).contains(&ifc.jni_entries) && ifc.jvmti_entries >= 155);
+
+    // A game class naming a class defined from memory.
+    assert!(
+        r.hook_refs
+            .iter()
+            .any(|h| h.class == "quirktest.game.Hooked" && h.target == "net.ccbluex.liquidbounce.features.module.modules.combat.KillAura"),
+        "{:?}",
+        r.hook_refs
+    );
+    // A class redefined while running.
+    assert!(
+        r.obsolete_frames.iter().any(|f| f.thread == "looper-thread" && f.method == "quirktest.Looper.spin"),
+        "{:?}",
+        r.obsolete_frames
+    );
+    // A jar deleted after loading.
+    assert!(r.missing_sources.iter().any(|&i| r.sources[i as usize].ends_with("gone.jar")), "{:?} {:?}", r.missing_sources, r.sources);
+    assert!(!r.missing_sources.iter().any(|&i| r.sources[i as usize].ends_with("legit.jar")));
+    // Hidden classes: lambdas are only counted, others are listed (Java 15+).
+    assert!(r.hidden_classes.iter().all(|c| !c.name.contains("$$Lambda")), "{:?}", r.hidden_classes);
+    let major: u32 = prop("java.version").unwrap().split(['.', '-', '+']).next().unwrap().parse().unwrap_or(0);
+    if major >= 15 {
+        assert!(r.hidden_classes.iter().any(|c| c.name.starts_with("quirktest.Ghost")), "{:?}", r.hidden_classes);
+    }
     eprintln!("probe timings: {:?}, classes {}, scanned {}", r.timings, r.classes_total, r.classes_scanned);
     let _ = std::fs::remove_dir_all(&tmp);
 }
