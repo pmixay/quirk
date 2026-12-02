@@ -1,0 +1,83 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent-windows:
+    name: Agent (quirk.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The agent embeds the JVM probe DLL, so it is built first.
+      - name: Build the JVM probe
+        run: cargo build --release --locked -p quirk-jvmprobe
+
+      - name: Build release agent
+        env:
+          QUIRK_REQUIRE_PROBE: "1"
+        run: cargo build --release --locked -p quirk-agent
+
+      - name: Check the embed slot is patchable
+        shell: python
+        run: |
+          data = open("target/release/quirk.exe", "rb").read()
+          marker = b"\x00QUIRK-EMBED-SLOT-v1\x7f\x13\x37\xc4\x9e\x05\x6b\xd2\x81\x2a\xf0\x5a"
+          n = data.count(marker)
+          print(f"quirk.exe: {len(data)} bytes, embed marker found {n} time(s)")
+          assert n == 1, "the server can only patch a binary with exactly one embed marker"
+
+      # archive: true zips the upload, so the downloaded artifact is a zip that
+      # contains nothing but quirk.exe.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quirk-agent-windows-x64
+          path: target/release/quirk.exe
+          archive: true
+          if-no-files-found: error
+          compression-level: 9
+
+      # After the upload, so a failing test never costs the artifact.
+      # Injects the probe into every JDK the runner has (Java 8 to 21) and checks the report.
+      - name: Inject the probe into real JVMs
+        env:
+          QUIRK_REQUIRE_PROBE: "1"
+        run: cargo test --release --locked -p quirk-agent jvm -- --ignored --nocapture
+
+  tests:
+    name: Tests (Rust + server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The probe test loads the probe library into a real JVM; build it first.
+      - name: Rust tests
+        run: |
+          cargo build --locked -p quirk-jvmprobe
+          cargo test --locked --workspace
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14"
+          working-directory: server
+
+      - name: Server tests
+        working-directory: server
+        run: |
+          uv sync --locked
+          uv run pytest -q

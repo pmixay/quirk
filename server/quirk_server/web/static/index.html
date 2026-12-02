@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quirk: enter your code</title>
+<link rel="icon" href="/static/img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="pub">
+  <header class="pub-top">
+    <a class="logo lg" href="/" aria-label="quirk">
+      <img class="mark" src="/static/img/logo.svg" alt="">
+      <span class="word">quirk</span>
+    </a>
+  </header>
+
+  <main class="pub-main">
+    <h1>Enter your code</h1>
+    <p class="lead">Your moderator gave you a 6 character code. Pick your system and enter it.</p>
+
+    <div class="os-row">
+      <section class="os-card off" aria-disabled="true">
+        <div class="os-name">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 3c-3.2 0-5 2.6-5 6v3.5c0 1.6-.9 3-2.1 4.6C7.4 19 6 21.4 6 24c0 1.2.4 2 1.2 2.4M16 3c3.2 0 5 2.6 5 6v3.5c0 1.6.9 3 2.1 4.6C24.6 19 26 21.4 26 24c0 1.2-.4 2-1.2 2.4"/>
+            <path d="M11.5 18.5c-.8 1.6-1.3 3.4-1.3 5.3 0 1.1.2 2.1.6 3M20.5 18.5c.8 1.6 1.3 3.4 1.3 5.3 0 1.1-.2 2.1-.6 3"/>
+            <circle cx="14" cy="9" r="1" fill="currentColor"/><circle cx="18" cy="9" r="1" fill="currentColor"/>
+            <path d="M5 27.5c0-1.6 1.2-2.6 2.6-2.6 1.6 0 3.2 1.4 3.6 3.1.2 1-.6 1.6-1.6 1.6H6.7C5.7 29.6 5 28.8 5 27.5zM27 27.5c0-1.6-1.2-2.6-2.6-2.6-1.6 0-3.2 1.4-3.6 3.1-.2 1 .6 1.6 1.6 1.6h2.9c1 0 1.7-.8 1.7-2.1z"/>
+          </svg>
+          Linux
+        </div>
+        <form class="code-form"><input placeholder="Coming soon" disabled aria-label="Linux, coming soon"><button class="go" type="submit" disabled aria-label="Continue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button></form>
+        <p class="os-note">Not available yet</p>
+      </section>
+
+      <section class="os-card active" id="winCard">
+        <div class="os-name">
+          <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+            <rect x="3" y="3" width="12.2" height="12.2" rx="1.5"/><rect x="16.8" y="3" width="12.2" height="12.2" rx="1.5"/>
+            <rect x="3" y="16.8" width="12.2" height="12.2" rx="1.5"/><rect x="16.8" y="16.8" width="12.2" height="12.2" rx="1.5"/>
+          </svg>
+          Windows
+        </div>
+        <form class="code-form" id="winForm" autocomplete="off">
+          <input id="pin" maxlength="6" placeholder="Enter code" spellcheck="false" autocapitalize="characters" aria-label="Code for Windows">
+          <button class="go" type="submit" id="goBtn" aria-label="Continue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+        </form>
+        <p id="msg" class="os-note" role="status">Windows 10 and 11</p>
+      </section>
+
+      <section class="os-card off" aria-disabled="true">
+        <div class="os-name">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/>
+          </svg>
+          Mac
+        </div>
+        <form class="code-form"><input placeholder="Coming soon" disabled aria-label="Mac, coming soon"><button class="go" type="submit" disabled aria-label="Continue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button></form>
+        <p class="os-note">Not available yet</p>
+      </section>
+    </div>
+
+    <section id="done" class="card done-card hidden">
+      <h2>Download started</h2>
+      <ol>
+        <li>Open <span class="file" id="fileName"></span> from your downloads.</li>
+        <li>Allow administrator access when Windows asks.</li>
+        <li>Keep the window open until it says the check is finished.</li>
+      </ol>
+      <p class="soft mt">Nothing downloaded? <a id="retryLink" href="#">Download again</a></p>
+    </section>
+  </main>
+</div>
+<script src="/static/public.js"></script>
+</body>
+</html>

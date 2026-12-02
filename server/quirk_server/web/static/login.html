@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>quirk: moderator sign in</title>
+<link rel="icon" href="/static/img/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="center-wrap">
+  <div class="card login-card">
+    <a class="logo lg" href="/" aria-label="quirk"><img class="mark" src="/static/img/logo.svg" alt=""><span class="word">quirk</span></a>
+    <form id="loginForm">
+      <div class="field"><label for="username">Username</label><input class="w-full" id="username" autocomplete="username" required></div>
+      <div class="field"><label for="password">Password</label><input class="w-full" id="password" type="password" autocomplete="current-password" required></div>
+      <label class="check" for="remember"><input id="remember" type="checkbox" checked><span>Keep me signed in</span></label>
+      <button class="btn btn-primary w-full" type="submit">Sign in</button>
+    </form>
+    <div id="msg" class="msg error" role="status"></div>
+  </div>
+</main>
+<script src="/static/login.js"></script>
+</body>
+</html>

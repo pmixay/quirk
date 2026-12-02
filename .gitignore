@@ -1,8 +1,23 @@
+# Rust
+/target/
+
+# Python
 __pycache__/
-*.pyc
-*.pyo
-build/
-dist/
-*.spec.bak
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Server runtime data (database, server key) and agent builds
+/server/data/
+/data/
+/dist/
+/server/dist/
+
+# Misc
 *.zip
 *.pfx
+.DS_Store
+
+# Agent worktrees (local only)
+/.claude/worktrees/
