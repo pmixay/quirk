@@ -207,6 +207,10 @@ tr.click { cursor: pointer; }
 tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .table-wrap { overflow-x: auto; }
 .pin-cell { font: 700 16px var(--head); letter-spacing: .08em; white-space: nowrap; }
+.pin-share { display: inline-flex; align-items: center; gap: 10px; }
+.pin-share .acts { display: inline-flex; gap: 6px; letter-spacing: normal; }
+.icon-btn.sm { width: 30px; height: 30px; border-radius: 9px; }
+.icon-btn.sm svg { width: 15px; height: 15px; }
 .nowrap { white-space: nowrap; }
 .empty { padding: 28px 8px; text-align: center; color: var(--text-2); font-weight: 600; }
 
@@ -214,9 +218,6 @@ tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .detail-id { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-width: 0; }
 .detail-pin { font: 700 32px var(--head); letter-spacing: .1em; }
-.detail-sub { margin-top: 10px; display: flex; gap: 18px; flex-wrap: wrap; color: var(--text-2); font-weight: 600; }
-.detail-sub span { display: inline-flex; align-items: center; gap: 7px; }
-.detail-sub svg { width: 17px; height: 17px; color: var(--accent); }
 .actions { display: flex; gap: 8px; }
 
 .progress-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; }
@@ -279,12 +280,9 @@ details.tbl > summary { padding: 11px 14px; cursor: pointer; font-weight: 700; }
 details.tbl .table-wrap { max-height: 520px; overflow: auto; border-top: 1px solid var(--border); }
 details.tbl td { font: 500 13.5px var(--mono); }
 
-.timeline { max-height: 520px; overflow: auto; }
-.tl-time { font: 600 14px var(--head); color: var(--accent); margin: 12px 0 4px; }
-.tl-time:first-child { margin-top: 0; }
-.tl-ev { padding: 3px 0 3px 12px; border-left: 2px solid var(--border-2); }
-.tl-ev.error { color: var(--red); border-left-color: var(--red-line); }
-.tl-ev .n { color: var(--accent); font-weight: 700; margin-left: 6px; }
+.overview .muted { color: var(--text-2); }
+.overview .warn-text { color: var(--amber); font-weight: 700; }
+.ov-lines > div + div { margin-top: 4px; }
 .kv { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 8px 16px; }
 .kv dt { font-weight: 700; color: var(--text-2); }
 .kv dd { overflow-wrap: anywhere; }

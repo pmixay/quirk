@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .. import auth, clients, embed, eta, pins as P, store
+from .. import auth, clients, embed, eta, overview, pins as P, store
 from ..agent_api import AgentService
 from ..analysis import STAGE_TITLES, AnalysisRunner
 from ..analysis.context import unpack_raw
@@ -502,6 +502,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "integrity": integrity,
             "no_game": bool(proc and proc["raw"] and no_game_instance(unpack_raw(proc["raw"]))),
             "stages": stages,
+            # general facts, shown in place of the old timeline
+            "overview": overview.overview(core.db, pid),
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             # Remaining seconds at `now` from the same model as the agent's ETA.
             "eta": eta.scan_eta(core.db, row, sess, [s.kind for s in PLAN], now) if running else None,

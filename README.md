@@ -50,7 +50,11 @@ detection with its justification. The player never sees results.
 5. **Verdict** — each finding is `info`, `warning` (shown as info with a "!") or `detect`.
    One detect makes the scan **Cheater**; warnings (and infos from several families) make it
    **Suspicious**; otherwise **Clean**. The panel lists findings by level (Detects / Warnings /
-   Info) with the per-check data under Details.
+   Info) with the per-check data under Details. Next to them, the Overview shows the player's nickname,
+   the scan time (live, with the ETA, while it runs), the Minecraft version of each running game (or that none
+   runs), when the Recycle Bin last changed relative to the scan, and the PC's Windows, CPU, RAM and boot time.
+   Until the player downloads the scanner, a PIN has "Copy PIN" and "Copy download link" buttons in the list
+   and on its page.
 
 See [`docs/detections.md`](docs/detections.md) for every check and its level.
 

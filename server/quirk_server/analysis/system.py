@@ -46,14 +46,10 @@ def _dns_cache(rep: StageReport, raw: dict) -> None:
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("system_info", "System")
     a = Anchors(ctx)
-    os_name = " ".join(x for x in (raw.get("os_product"), raw.get("os_display_version")) if x)
-    rep.stat("OS", f"{os_name} (build {raw.get('os_build', '?')})")
+    # Windows, CPU, RAM and boot time are on the check's Overview (overview.py)
     rep.stat("PC", f"{raw.get('username', '?')}@{raw.get('hostname', '?')}")
     rep.stat("Admin", "yes" if raw.get("elevated") else "no")
     uptime = int(raw.get("uptime_secs") or 0)
-    rep.stat("Uptime", f"{uptime // 3600}h {uptime % 3600 // 60}m")
-    rep.stat("RAM", f"{int(raw.get('ram_mb') or 0) // 1024} GB")
-    rep.stat("CPU", raw.get("cpu") or "?")
 
     if not raw.get("se_debug"):
         rep.add("info", "SeDebugPrivilege unavailable", "Some protected processes could not be inspected.")

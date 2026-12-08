@@ -88,20 +88,47 @@
             setTimeout(function () { btn.classList.remove("ok"); btn.replaceChildren(old); }, 1400);
         }, function () { toast("Copy failed"); });
     }
+    // Opens the download page with the code filled in; the download starts right away.
+    function downloadUrl(pin) {
+        return ((S.me && S.me.public_url) || location.origin).replace(/\/+$/, "") + "/?code=" + encodeURIComponent(pin);
+    }
+    // "Copy PIN" and "Copy download link" buttons, for a PIN nobody downloaded yet.
+    function shareBtns(pin, extra) {
+        const cls = extra ? " " + extra : "";
+        const stop = function (fn) { return function (e) { e.stopPropagation(); fn(); }; };
+        const pinBtn = iconBtn("copy", "Copy PIN", stop(function () { copyWith(pinBtn, pin, "PIN"); }), cls.trim());
+        const linkBtn = iconBtn("link", "Copy download link", stop(function () { copyWith(linkBtn, downloadUrl(pin), "Link"); }), ("tip-left" + cls));
+        return [pinBtn, linkBtn];
+    }
     function fmt(ts) {
         if (!ts) return "";
         return new Date(ts * 1000).toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
+    function span(d) {
+        d = Math.abs(d);
+        return d < 60 ? Math.round(d) + "s" : d < 3600 ? Math.round(d / 60) + "m" : d < 172800 ? Math.round(d / 3600) + "h" : Math.round(d / 86400) + "d";
+    }
     function ago(ts, now) {
         if (!ts) return "";
-        let d = (now || Date.now() / 1000) - ts;
-        const future = d < 0; d = Math.abs(d);
-        const s = d < 60 ? Math.round(d) + "s" : d < 3600 ? Math.round(d / 60) + "m" : d < 172800 ? Math.round(d / 3600) + "h" : Math.round(d / 86400) + "d";
-        return future ? "in " + s : s + " ago";
+        const d = (now || Date.now() / 1000) - ts;
+        return d < 0 ? "in " + span(d) : span(d) + " ago";
     }
     function mmss(secs) {
         secs = Math.max(0, Math.floor(secs));
         return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+    }
+    // h:mm:ss for an hour or more
+    function clock(secs) {
+        secs = Math.max(0, Math.floor(secs));
+        return secs < 3600 ? mmss(secs) : Math.floor(secs / 3600) + ":" + mmss(secs % 3600).padStart(5, "0");
+    }
+    // One 1-second clock for every live value on the page.
+    function startClock(ticks) {
+        if (S.clock) { clearInterval(S.clock); S.clock = null; }
+        if (!ticks.length) return;
+        const run = function () { ticks.forEach(function (f) { f(); }); };
+        run();
+        S.clock = setInterval(run, 1000);
     }
     function serverNow() { return Date.now() / 1000 + S.skew; }
     function stopTimers() {
@@ -174,13 +201,9 @@
             createBtn.disabled = true;
             try {
                 const r = await api("POST", "/api/panel/pins", {});
-                const pinBtn = iconBtn("copy", "Copy PIN", function () { copyWith(pinBtn, r.pin, "PIN"); });
-                // Opens the download page with the code filled in; the download starts right away.
-                const url = (S.me.public_url || location.origin).replace(/\/+$/, "") + "/?code=" + encodeURIComponent(r.pin);
-                const linkBtn = iconBtn("link", "Copy download link", function () { copyWith(linkBtn, url, "Link"); }, "tip-left");
                 result.replaceChildren(h("div", { class: "new-pin" },
                     h("a", { class: "pin", href: "#/pin/" + r.pin, "data-tip": "Open check", text: r.pin }),
-                    h("div", { class: "acts" }, pinBtn, linkBtn)));
+                    h("div", { class: "acts" }, shareBtns(r.pin))));
                 loadList();
             } catch (e) { toast(e.message); }
             createBtn.disabled = false;
@@ -221,7 +244,8 @@
             S.listEls.tbody.replaceChildren.apply(S.listEls.tbody, data.pins.map(function (p) {
                 const running = p.status === "in_progress" || p.status === "lost";
                 return h("tr", { class: "click", onclick: function () { location.hash = "#/pin/" + p.pin; } },
-                    h("td", { class: "pin-cell", text: p.pin }),
+                    h("td", { class: "pin-cell" }, h("span", { class: "pin-share" }, h("span", { text: p.pin }),
+                        p.status === "created" ? h("span", { class: "acts" }, shareBtns(p.pin, "sm")) : null)),
                     h("td", { class: "player-cell", text: p.player || "" }),
                     h("td", { class: "nowrap" }, h("span", { class: "row-gap" }, statusBadge(p), running ? h("b", { class: "pct", text: p.progress_pct + "%" }) : null)),
                     h("td", null, verdictBadge(p)),
@@ -283,7 +307,7 @@
     // (the agent's ETA model: steps weighted by expected duration, blended
     // with the observed pace), never beyond the deadline; mode "deadline":
     // countdown to expires_at.
-    function timerEl(d, label, mode) {
+    function timerEl(d, label, mode, ticks) {
         const t = h("div", { class: "t" });
         const box = h("div", { class: "timer" }, t, h("div", { class: "l", text: label }));
         const tick = function () {
@@ -291,23 +315,28 @@
             const deadline = d.expires_at - now;
             let left = deadline;
             if (mode === "eta") {
-                const e = S.eta;
-                const model = e && typeof e.remaining === "number" ? Math.max(0, e.remaining - (now - e.at)) : null;
-                const shown = etaShown(model, now);
-                if (shown === null) { t.textContent = "…"; box.classList.remove("low"); return; }
-                left = Math.min(deadline, shown);
+                left = etaLeft(d, now);
+                if (left === null) { t.textContent = "…"; box.classList.remove("low"); return; }
             }
             t.textContent = mmss(left);
             box.classList.toggle("low", deadline < 180);
         };
-        tick();
-        if (S.clock) clearInterval(S.clock);
-        S.clock = setInterval(tick, 1000);
+        ticks.push(tick);
         return box;
+    }
+
+    // Seconds left in a running scan: the server's estimate through the
+    // display filter, never beyond the deadline; null while there is none.
+    function etaLeft(d, now) {
+        const e = S.eta;
+        const model = e && typeof e.remaining === "number" ? Math.max(0, e.remaining - (now - e.at)) : null;
+        const shown = etaShown(model, now);
+        return shown === null ? null : Math.min(d.expires_at - now, shown);
     }
 
     function detailView(d) {
         const actions = h("div", { class: "actions" },
+            d.status === "created" ? shareBtns(d.pin) : null,
             S.me && S.me.is_admin ? h("a", { class: "icon-btn", href: "/api/panel/pins/" + d.pin + "/export", download: "quirk-" + d.pin + "-report.json",
                 "data-tip": "Export scan (JSON)", "aria-label": "Export scan (JSON)" }, icon("download")) : null,
             d.stages.some(function (s) { return s.report; }) ? iconBtn("refresh", "Analyze again", async function () {
@@ -318,16 +347,14 @@
                 try { await api("POST", "/api/panel/pins/" + d.pin + "/revoke"); S.lastHash = ""; renderDetail(d.pin); } catch (e) { toast(e.message); }
             }, "danger tip-left") : null);
 
-        const sub = h("div", { class: "detail-sub" },
-            d.player ? h("span", { "data-tip": "Nickname in game" }, icon("game"), d.player) : null);
         const head = h("div", { class: "card" },
             h("div", { class: "detail-head" },
                 h("div", { class: "detail-id" },
                     h("a", { class: "icon-btn ghost", href: "#/", "data-tip": "All checks", "aria-label": "All checks" }, icon("back")),
                     h("span", { class: "detail-pin", text: d.pin }), statusBadge(d), verdictBadge(d)),
-                actions),
-            sub.childNodes.length ? sub : null);
+                actions));
 
+        const ticks = [];
         let progress = null;
         if (d.status === "in_progress" || d.status === "lost") {
             const bar = h("i"); bar.style.width = d.progress_pct + "%";
@@ -336,17 +363,15 @@
                 h("div", { class: "minw0" },
                     h("div", { class: "stage-row" }, h("span", { class: "stage-name", text: stage }), h("span", { class: "stage-pct", text: d.progress_pct + "%" })),
                     h("div", { class: "bar" + (d.status === "lost" ? " lost" : "") }, bar),
-                    d.status === "lost" ? h("div", { class: "lost-note", text: "Connection lost, waiting for the scanner to reconnect" }) : null),
-                timerEl(d, "ETA", "eta"));
+                    d.status === "lost" ? h("div", { class: "lost-note", text: "Connection lost, waiting for the scanner to reconnect" }) : null));
         } else if (d.status === "created" || d.status === "downloaded") {
             progress = h("div", { class: "card progress-card" },
                 h("div", { class: "stage-name", text: d.status === "created" ? "Waiting for the player to enter the PIN" : "Scanner downloaded, waiting for it to start" }),
-                timerEl(d, "until the PIN expires", "deadline"));
-        } else if (S.clock) {
-            clearInterval(S.clock); S.clock = null;
+                timerEl(d, "until the PIN expires", "deadline", ticks));
         }
 
-        const side = h("div", { class: "stack" }, timelineView(d), d.debug ? debugView(d) : null);
+        const side = h("div", { class: "stack" }, overviewView(d, ticks), d.debug ? debugView(d) : null);
+        startClock(ticks);
         return h("div", { class: "stack" }, head, progress, d.no_game ? noGameBanner() : null,
             h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
     }
@@ -433,19 +458,72 @@
         }));
     }
 
-    function timelineView(d) {
-        const list = h("div", { class: "timeline" });
-        let lastMinute = "", last = null;
-        d.events.forEach(function (e) {
-            const minute = new Date(e.ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-            const text = e.message.replace(/^Task (\w+) failed on the agent: /, "$1 failed: ");
-            if (last && last.text === text) { last.n += 1; last.count.textContent = "×" + last.n; return; }
-            if (minute !== lastMinute) { list.appendChild(h("div", { class: "tl-time", text: minute })); lastMinute = minute; }
-            const count = h("span", { class: "n" });
-            list.appendChild(h("div", { class: "tl-ev " + (e.level === "error" ? "error" : "") }, text, count));
-            last = { text: text, n: 1, count: count };
-        });
-        return h("div", { class: "card" }, h("h2", { class: "mb", text: "Timeline" }), d.events.length ? list : h("p", { text: "No events yet." }));
+    // "4m before the scan" / "2h after the scan started"
+    function scanRel(ts, ref) {
+        if (!ts) return null;
+        const d = ref - ts;
+        return d >= 0 ? span(d) + " before the scan" : span(d) + " after the scan started";
+    }
+
+    function scanTime(d, ticks) {
+        if (!d.activated_at) {
+            return h("span", { class: "muted", text: d.status === "created" || d.status === "downloaded" ? "Not started" : "Did not start" });
+        }
+        if (d.status === "in_progress" || d.status === "lost") {
+            const el = h("span");
+            ticks.push(function () {
+                const now = serverNow();
+                const parts = [clock(now - d.activated_at) + " elapsed"];
+                if (d.status === "lost") parts.push("connection lost");
+                else { const left = etaLeft(d, now); parts.push(left === null ? "ETA …" : "ETA " + mmss(left)); }
+                el.textContent = parts.join(" · ");
+            });
+            return el;
+        }
+        const end = d.finished_at || d.last_seen_at;
+        if (!end) return d.status_label;
+        return clock(end - d.activated_at) + (d.status === "finished" ? "" : " (" + d.status_label.toLowerCase() + ")");
+    }
+
+    function gamesEl(o, d) {
+        if (o.games === null || o.games === undefined) return h("span", { class: "muted", text: d.activated_at ? "Not checked yet" : "—" });
+        if (!o.games.length) return h("span", { class: "warn-text", text: "Not running" });
+        return h("div", { class: "ov-lines" }, o.games.map(function (g) {
+            const what = [g.version || "Unknown version", g.client].filter(Boolean).join(", ");
+            return h("div", { "data-tip": g.profile ? "Profile " + g.profile : null }, what,
+                h("span", { class: "muted", text: " · PID " + g.pid }));
+        }));
+    }
+
+    function recycleEl(o, d, ref) {
+        const r = o.recycle_bin;
+        if (!r) return h("span", { class: "muted", text: d.activated_at ? "Not checked yet" : "—" });
+        const items = r.items === 1 ? "1 item" : r.items + " items";
+        if (!r.changed_at) return items;
+        return h("span", null, "Changed " + scanRel(r.changed_at, ref), h("span", { class: "muted", text: " · " + items }));
+    }
+
+    function overviewView(d, ticks) {
+        const o = d.overview || {};
+        const sys = o.system || {};
+        const ref = d.activated_at || d.created_at;
+        const kv = h("dl", { class: "kv overview" });
+        function row(label, value) {
+            if (value === null || value === undefined || value === "") return;
+            kv.appendChild(h("dt", { text: label }));
+            kv.appendChild(h("dd", null, value));
+        }
+        row("Player", d.player || h("span", { class: "muted", text: "Not seen yet" }));
+        row("Scan time", scanTime(d, ticks));
+        row("Minecraft", gamesEl(o, d));
+        row("Recycle Bin", recycleEl(o, d, ref));
+        row("Windows", sys.os);
+        row("Hardware", [sys.cpu, sys.ram_gb ? sys.ram_gb + " GB RAM" : null].filter(Boolean).join(" · "));
+        row("PC started", scanRel(sys.boot_at, ref));
+        row("PIN created", fmt(d.created_at));
+        if (d.activated_at) row("Scan started", fmt(d.activated_at));
+        if (d.finished_at) row(d.activated_at ? "Scan ended" : "Closed", fmt(d.finished_at));
+        return h("div", { class: "card" }, h("h2", { class: "mb", text: "Overview" }), kv);
     }
 
     function debugView(d) {
@@ -773,7 +851,9 @@
     async function boot() {
         try { S.me = await api("GET", "/api/panel/me"); } catch (e) { return; }
         const right = document.getElementById("topRight");
-        right.replaceChildren(
+        // through add(): replaceChildren() would print a skipped (null) button as the text "null"
+        right.replaceChildren();
+        add(right, [
             h("span", { class: "user-chip", "data-tip": (S.me.is_admin ? "Admin " : "Moderator ") + S.me.username }, icon("user"), h("span", { class: "uname", text: S.me.username })),
             h("a", { class: "icon-btn", id: "modsBtn", href: "#/mods", "data-tip": "Mod scanner", "aria-label": "Mod scanner" }, icon("package")),
             S.me.is_admin ? iconBtn("users", "Moderators", usersModal) : null,
@@ -781,7 +861,7 @@
             iconBtn("logout", "Sign out", async function () {
                 await api("POST", "/api/auth/logout").catch(function () {});
                 location.href = "/login";
-            }, "tip-left"));
+            }, "tip-left")]);
         window.addEventListener("hashchange", route);
         route();
     }
