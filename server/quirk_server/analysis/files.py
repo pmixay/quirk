@@ -20,7 +20,7 @@ from .names import match_exec_name
 from .processes import CLIENT_VERSION_TOKENS
 
 #: Package/class markers that only appear when a cheat client is loaded.
-CHEAT_CODE_MARKERS = tuple(s.pattern for s in sig.MEMORY_SIGNATURES if s.exact and ("/" in s.pattern or "." in s.pattern))
+CHEAT_CODE_MARKERS = tuple(s.pattern for s in sig.MEMORY_SIGNATURES if s.exact and sig.is_code_path(s.pattern))
 #: Java 21+ (JEP 451) prints this when an agent is loaded into a running JVM.
 _DYNAMIC_AGENT = re.compile(r"A (Java|JVMTI) agent has been loaded dynamically \(([^)\r\n]+)\)")
 _LOCAL_CONNECT = re.compile(r"Connecting to (127\.\d+\.\d+\.\d+|localhost|0\.0\.0\.0)[, ]", re.IGNORECASE)

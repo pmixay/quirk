@@ -202,7 +202,7 @@ def deep_version() -> str:
     memory signatures."""
     from .. import signatures as sig
 
-    s = hashlib.sha256(repr([(m.pattern, m.client, m.severity, m.code_severity, m.exact, m.min_count)
+    s = hashlib.sha256(repr([(m.pattern, m.client, m.severity, m.code_severity, m.exact, m.min_count, m.group)
                              for m in sig.MEMORY_SIGNATURES] + [list(sig.DLL_SIGNATURES)]).encode()).hexdigest()[:8]
     return f"{_version()}-{rules.RULESET_VERSION}-{s}"
 

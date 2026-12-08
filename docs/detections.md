@@ -145,6 +145,7 @@ searched at all; their classes are judged from inside the game instead. Large co
 | Check | Level |
 |---|---|
 | Cheat package/class/domain identifiers and published obfuscated strings (LiquidBounce, Meteor, Wurst, Vape, Doomsday, Troxill, inject hitboxes, …): client evidence, signature tables admins only | client identification (detect) |
+| Short signatures of one family (Doomsday's 5 to 8 character heap strings): context alone, client evidence (detect) once two different members hit in the same process; never matched in jars | client identification (detect) |
 | Client names in plain text (chat/MOTD possible): client evidence | client identification (warning; detect in code context) |
 | Generic feature words (killaura, clickgui, …) | table only (context) |
 | Manually mapped PE image in private executable memory | detect |

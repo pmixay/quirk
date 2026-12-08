@@ -221,6 +221,67 @@ def test_the_same_string_in_a_vanilla_game_is_a_detect(ctx):
     assert t.private  # the signature is for admins
 
 
+# -- the strings a public Doomsday memory checker searches for --------------------------
+
+
+def _memory_hits(pid: int, *patterns: bytes) -> dict:
+    table = {p: w for w, _, p in plan.memory_signature_table()}
+    return {"processes": [{"pid": pid, "name": "javaw.exe", "opened": True, "bytes_scanned": 1 << 30,
+                           "hits": [{"sig_id": table[p], "count": 1, "encoding": "ascii", "contexts": [f"..{p.decode()}.."]}
+                                    for p in patterns]}]}
+
+
+def test_long_doomsday_heap_string_is_enough_alone(ctx):
+    rep = memory.analyze(_memory_hits(200, b"SEkQGOMFk]gRcHy`LH^"), ctx)
+    assert [(e.client, e.level) for e in rep.evidence] == [("Doomsday", "detect")]
+    assert "class/package path" not in rep.evidence[0].proof  # random text with a ']' is no package path
+
+
+def test_short_doomsday_heap_string_alone_is_context(ctx):
+    for weak in (b"VURwU", b"mz42dq", b"pHaPUMq", b"JJJJnnnn"):
+        rep = memory.analyze(_memory_hits(200, weak), ctx)
+        assert not rep.evidence, weak
+        generic = next(t for t in rep.tables if t.title.startswith("Generic"))
+        assert [r[2] for r in generic.rows] == [weak.decode()]
+
+
+def test_short_doomsday_heap_strings_back_each_other_up(ctx):
+    rep = memory.analyze(_memory_hits(200, b"VURwU", b"mz42dq"), ctx)
+    assert sorted((e.client, e.level) for e in rep.evidence) == [("Doomsday", "detect")] * 2
+    assert any("Together with 'mz42dq'" in e.proof for e in rep.evidence)
+    # a long string backs a short one up as well
+    rep = memory.analyze(_memory_hits(200, b"JJJJnnnn", b"sMS`EqNZ_U"), ctx)
+    assert sorted(e.level for e in rep.evidence) == ["detect", "detect"]
+
+
+def test_doomsday_heap_strings_in_lunar_stay_context(ctx):
+    rep = memory.analyze(_memory_hits(100, b"VURwU", b"mz42dq", b"iTxHWpLAud"), ctx)
+    assert not rep.evidence
+    assert not [f for f in rep.findings if f.severity in ("warning", "detect")]
+
+
+def test_short_doomsday_strings_back_each_other_up_in_memory_classes(ctx):
+    table = {p: w for w, _, p in plan.memory_signature_table()}
+    r = probe_report()
+    r["loaders"].append({"id": 2, "class_name": "a.L", "classes": 2})
+    r["packages"].append({"name": "x", "loader": 2, "source": None, "classes": ["Y", "Z"]})
+    r["hits"] = [{"signature": table[b"pHaPUMq"], "class": "x.Y", "loader": 2, "source": None, "context": "pHaPUMq"}]
+    assert ("Doomsday", "detect") not in [(e.client, e.level) for e in jvm.analyze(
+        {"available": True, "processes": [{"pid": 200, "injected": True, "report": r}]}, ctx).evidence]
+    r["hits"].append({"signature": table[b"VURwU"], "class": "x.Z", "loader": 2, "source": None, "context": "VURwU"})
+    lv = [e.level for e in run_probe(ctx, r, pid=200).evidence if e.client == "Doomsday"]
+    assert lv == ["detect", "detect"]
+
+
+def test_short_doomsday_strings_are_not_matched_in_jars():
+    from quirk_server import signatures as sig
+    from quirk_server.modcheck import deep
+
+    weak = {s.pattern for s in sig.MEMORY_SIGNATURES if sig.needs_corroboration(s)}
+    assert weak == {"VURwU", "mz42dq", "pHaPUMq", "JJJJnnnn"}
+    assert not weak & set(deep._Matchers().variant_sig)
+
+
 def test_heap_search_skipped_only_for_probed_anticheat_clients(ctx):
     assert plan.heap_search_skipped(ctx) == []  # nothing probed yet
     ctx.db.execute("INSERT INTO results (pin_id, task_id, kind, received_at, raw) VALUES (?, 3, 'jvm_probe', 0, ?)",

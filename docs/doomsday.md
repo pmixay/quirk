@@ -46,13 +46,38 @@ A second real scan, taken after Doomsday's self-destruct, still showed:
 - the journal: Chrome finished the download (`.crdownload` renamed to `hz6ur9su6bm.jar`). Three minutes later the jar
   was deleted, created and deleted again within the same second.
 
+## What a public Doomsday checker looks for
+
+A moderator supplied "Meow Doomsday Fucker", a public Doomsday memory checker (.NET 6 single-file program; its assembly
+was unpacked and decompiled, never run). It has two features:
+- It reads every committed, readable region below 100 MB of each `java.exe` / `javaw.exe` process (read-only,
+  read-write, read-execute and read-write-execute; guard pages skipped). It looks for nine ASCII strings and reports
+  "Doomsday client detected" on the first hit. It only tests offsets that are multiples of 4, which fits Java's
+  Latin-1 string arrays in the heap: these are strings of the client as they sit in the game's memory.
+- Its "JAR parser" only downloads Orbdiff's JARParser from GitHub and starts it. That tool lists the jars that Java's
+  prefetch files reference, which the prefetch check already covers.
+
+The nine strings are now memory signatures (they are kept in `signatures.py`, sent only for the scan and shown only to
+admins). quirk searches at every offset, in ASCII and UTF-16, and through the whole heap, so it finds everything that
+checker finds. The strings are not all equally safe:
+- Five are 10 to 19 characters of random-looking text. One hit is a detect, like the two strings published in the 6.0
+  guide.
+- Four are short or repetitive (5 to 8 characters, one of them `JJJJnnnn`), and could turn up by chance in a large heap
+  or in texture data. Alone they are only context. They belong to the same group as the other Doomsday strings: when
+  two different strings of that group hit in one process, each one counts as a detect. The game internals check uses
+  the same rule for strings it finds in classes. Jar scans never match the short ones, because a jar has no group to
+  back them up.
+
+As with every heap signature, hits in Lunar, Badlion, Feather or LabyMod stay context, because their anti-cheat
+blocklists contain such strings.
+
 ## Identification
 
 Every check above is generic and names no client. "Doomsday client" is a separate finding that the client
 identification builds from exact evidence (see "Client identification" in [detections.md](detections.md)):
 - the loader's `net.java` classes in the game or in a jar;
 - its `doomsday` folder;
-- its known strings in memory;
+- its known strings in memory (the short ones only together with another one);
 - strings it builds one character at a time in a jar ("Error load DoomsDay", `--doomsdayargs=`);
 - its obfuscator's fingerprint in the game: a hidden class loader and 200+ unprintable class names that share one build
   marker before their last 1 or 2 characters. In the post-self-destruct scan, 99.7% of 1678 names did.
@@ -72,5 +97,6 @@ Admins see the evidence as the finding's detail; moderators see "Doomsday client
 | Jar run with Java and deleted | Traced files: warning, and the journal's deletion rules when it happened in the window |
 | Random download names (`1UB37IN.jar`, `HZ6UR9SU6BM.jar`) run with Java | Prefetch: detect for two or more |
 | Self-destruct: the jar deleted, written again and deleted within a second, minutes after Chrome finished downloading it | Journal: "File wiped and deleted after Java ran it", detect |
+| Its strings in the game's heap (6.0 guide, public Doomsday checker) | Memory: client evidence (short strings: two different ones in one process) |
 | Native code mapped through JNA | Memory: threads started in unbacked memory, PE headers or API strings in private executable memory (only when it leaves such traces) |
 | Its cloud traffic | Not visible by name: it connects to raw IP addresses, so the DNS cache does not show it |

@@ -160,7 +160,7 @@ class _Matchers:
     def __init__(self) -> None:
         variants: dict[str, int] = {}
         for idx, s in enumerate(sig.MEMORY_SIGNATURES):
-            if s.client in R.OBFUSCATION_SIGNATURE_CLIENTS:
+            if s.client in R.OBFUSCATION_SIGNATURE_CLIENTS or sig.needs_corroboration(s):
                 continue
             variants.setdefault(s.pattern, idx)
             if not s.exact and s.pattern[:1].isalpha():
@@ -196,7 +196,7 @@ _IDENT = r"[A-Za-z0-9_$]"
 def looks_like_code(text: str, pattern: str) -> bool:
     """The match sits in a Java package/class path (``net/wurstclient/x``,
     ``Lnet.ccbluex.liquidbounce;``), same rule as the memory analysis."""
-    if any(c in pattern for c in "/."):
+    if sig.is_code_path(pattern):
         return True
     low, pat = text.lower(), pattern.lower()
     for m in re.finditer(re.escape(pat), low):
@@ -743,7 +743,7 @@ class _Run:
             low = text.lower()
             for idx, s in enumerate(sig.MEMORY_SIGNATURES):
                 pat = s.pattern.decode("latin-1") if isinstance(s.pattern, bytes) else s.pattern
-                if len(pat) >= 6 and pat.lower() in low:
+                if len(pat) >= 6 and not sig.needs_corroboration(s) and pat.lower() in low:
                     st.sig_hits[idx].append((where, pat, "built", text[:160]))
         for m in self.m.obf_code_re.finditer(joined):
             needle = m.group(0).lower()
@@ -898,7 +898,7 @@ class _Run:
                 continue
             best_level, best = None, None
             for where, variant, kind, text in hits:
-                path_pattern = "/" in s.pattern or "." in s.pattern
+                path_pattern = sig.is_code_path(s.pattern)
                 if kind in ("own class", "class reference"):
                     lv = DETECT if path_pattern else (s.code_severity or s.severity)
                 elif kind == "built":
