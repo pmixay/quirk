@@ -40,8 +40,8 @@ privately, and this section turns all of a scan's evidence into one finding per 
 
 | Check | Level |
 |---|---|
-| "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders, its servers in the DNS cache); older than 7 days: inactive threat | detect |
-| The same with only plain-text mentions (a client name in memory outside code, its bare website in the DNS cache) | warning |
+| "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders); older than 7 days: inactive threat | detect |
+| The same with only plain-text mentions (a client name in memory outside code, its servers in the DNS cache) | warning |
 
 Admins see every piece of evidence as the finding's detail. Moderators see only that the client was identified, with
 no detail: the evidence, the signature tables and the detail of signature findings are never sent to them, so what the
@@ -86,8 +86,8 @@ root-partition CPUID privileges and is never flagged.
 | Check | Level |
 |---|---|
 | PC restarted in the window | warning |
-| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache (also client evidence) | detect |
-| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache (also client evidence, at warning level) | warning |
+| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache (also client evidence, at warning level) | warning |
+| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache (no client evidence) | info |
 | Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable; the DNS cache as a table | info |
 
 ## Processes
