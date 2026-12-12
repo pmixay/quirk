@@ -6,7 +6,7 @@ from .. import launchers
 from ..report import StageReport
 from .common import RECENT, Anchors, Volumes, filetime_to_unix, fmt_ts, mods_dir, relevant_deletion
 from .context import AnalysisContext
-from .names import extension, match_exec_name
+from .names import extension, invisible_chars, match_exec_name
 from .prefetch import java_references, pf_exe_part
 
 DELETED_RECENT = f"deleted {RECENT}"
@@ -35,6 +35,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("usn_journal", "File system journal")
     a = Anchors(ctx)
     cheat_rows: list[list] = []
+    # programs, scripts and archives whose name holds invisible characters: path -> (time, characters)
+    invisible: dict[str, tuple[int, str]] = {}
     deleted_rows: list[list] = []
     rename_rows: list[list] = []
     total = 0
@@ -104,6 +106,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                     if old_hits and not [h for h in match_exec_name(fname) if h.severity == "detect"]:
                         rep.add("detect", f"{old_hits[0].label} file renamed to hide it",
                                 f"{old_name} → {fname} at {fmt_ts(ts)} UTC ({r.get('parent') or name})", "trace", a.inactive(ts))
+            if ext in _INTERESTING_EXT and (chars := invisible_chars(fname)):
+                invisible[path] = (max(ts, invisible.get(path, (0, ""))[0]), ", ".join(dict.fromkeys(chars)))
             hits = [h for h in match_exec_name(fname) if h.severity == "detect"]
             deleted = _has(reasons, "delete")
             if hits:
@@ -169,6 +173,13 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 f"{len(mod_deletes)} jar(s), e.g. {mod_deletes[0][1]}", "trace")
     rep.stat("Records", total)
     rep.table("Cheat-named files in the journal", ["Time (UTC)", "Path", "Action", "Match"], cheat_rows, open=True)
+    if invisible:
+        rows = sorted(([fmt_ts(t), p, c] for p, (t, c) in invisible.items()), key=lambda r: r[0], reverse=True)
+        newest = max(t for t, _ in invisible.values())
+        rep.add("warning", "Invisible characters in program or archive names",
+                f"{len(rows)} file(s) whose name holds characters that show nothing, a way to hide a name from a search:\n"
+                + _file_list(rows), "masquerade", a.inactive(newest))
+        rep.table("Names with invisible characters", ["Last change (UTC)", "Path", "Characters"], rows, open=True)
     rep.table("Deleted executables / archives / mods", ["Time (UTC)", "Path", "Note"],
               sorted(deleted_rows, key=lambda r: r[0], reverse=True), cap=400)
     rep.table("Renames", ["Time (UTC)", "Old name", "New name", "Folder"],

@@ -104,9 +104,46 @@ def extension_class(path: str) -> str:
     return "unusual"
 
 
-_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+#: Characters that show nothing (or reorder what is shown) in a file name:
+#: zero-width and bidirectional controls, word joiners, the BOM, the soft
+#: hyphen, the Hangul fillers and the Mongolian vowel separator.
+_INVISIBLE = re.compile("[\u00ad\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
+                        "\u3164\ufeff\uffa0]")
+#: Characters that belong to a script and are normal next to its letters:
+#: the Hangul fillers in Korean, the Mongolian vowel separator in Mongolian.
+_SCRIPT_OF: dict[str, tuple[tuple[int, int], ...]] = {
+    "\u115f": ((0x1100, 0x11FF), (0xA960, 0xA97F), (0xD7B0, 0xD7FF)),  # conjoining jamo
+    "\u1160": ((0x1100, 0x11FF), (0xA960, 0xA97F), (0xD7B0, 0xD7FF)),
+    "\u3164": ((0x3131, 0x318E), (0xAC00, 0xD7A3)),  # compatibility jamo, syllables
+    "\uffa0": ((0xFFA1, 0xFFDC),),  # halfwidth jamo
+    "\u180e": ((0x1820, 0x18AF),),  # Mongolian letters
+}
+#: Joiners that scripts and emoji use between their own characters (Persian
+#: and Indic words, emoji sequences): normal when both neighbours are outside
+#: ASCII and Latin-1; a disguise puts them among Latin letters.
+_JOINERS = frozenset("\u200c\u200d")
+
+
+def _in(ch: str, ranges: tuple[tuple[int, int], ...]) -> bool:
+    return any(lo <= ord(ch) <= hi for lo, hi in ranges)
+
+
+def _normal_in_context(name: str, i: int) -> bool:
+    ch = name[i]
+    before, after = name[i - 1] if i > 0 else "", name[i + 1] if i + 1 < len(name) else ""
+    if ch in _SCRIPT_OF:
+        return any(n and _in(n, _SCRIPT_OF[ch]) for n in (before, after))
+    if ch in _JOINERS:
+        return all(n and ord(n) > 0xFF and not _INVISIBLE.match(n) for n in (before, after))
+    return False
+
+
+def invisible_chars(name: str) -> list[str]:
+    """The disguising invisible characters in ``name`` as ``U+XXXX`` (a Hangul
+    filler in a Korean name or a joiner inside a Persian word is not one)."""
+    return [f"U+{ord(m.group()):04X}" for m in _INVISIBLE.finditer(name) if not _normal_in_context(name, m.start())]
 
 
 def has_invisible_chars(name: str) -> bool:
     """Zero-width / bidirectional override characters used to disguise names."""
-    return bool(_INVISIBLE.search(name))
+    return bool(invisible_chars(name))

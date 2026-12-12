@@ -9,6 +9,21 @@ guide's javaw memory strings, are implemented and are not listed here.
   other text and never fired).
 - The guide's Doomsday loader jar is now recognised (see [doomsday.md](doomsday.md)).
 
+**Closed since (December 2026):**
+- The guide's remaining javaw memory strings: Troxill `3YT,<2` and `51.38.144.18`, Blessed `212.113.106.115`, DreamPool
+  `forge.commons.`, the inject-hitboxes `ASMEventHandler.31.wait(long, int)` line, `by.kayn` and `vec.dll`. Server
+  addresses and the six-character Troxill string count as a detect only next to another string of the same client
+  (signature groups, as for Doomsday's short strings); alone they are a warning or context.
+- Invisible characters: U+00AD, U+115F, U+1160, U+180E, U+3164 and U+FFA0 added. Hangul fillers and the Mongolian
+  separator next to letters of their own script, and zero-width joiners inside non-Latin words or emoji, are normal
+  and not flagged. Now also checked in the file names of jars in mods folders, in journal names of programs, scripts
+  and archives, and in the file type check (warning). Class and package names inside jars are never judged this way.
+- Defender 5007: exclusions added within 24 hours of the check (warning; detect for a cheat-named file) and
+  exclusions removed shortly before it (warning).
+
+**Out of scope:** kernel drivers, driver cheats and Code Integrity (test signing, vulnerable drivers) are not
+quirk's work and are not planned.
+
 ## Missing or partial
 
 ### USN journal
@@ -30,7 +45,7 @@ guide's javaw memory strings, are implemented and are not listed here.
 - Player history (warn, then ban on a repeat).
 - Defender:
   - 1116/1117 are read for 14 days, not the manuals' 30;
-  - 5001, 5007 (exclusion added, with "within 24 hours") and 5013 are missing;
+  - 5001 and 5013 are missing;
   - escalation for detections in game or launcher folders, or of banned sizes, is missing.
 
 ### Prefetch
@@ -86,8 +101,6 @@ guide's javaw memory strings, are implemented and are not listed here.
 - `Zone.Identifier` download source (Discord CDN, Telegram).
 - `TlauncherUpdate.jar`.
 - `shellbag_analyzer_cleaner.ini` on disk.
-- Invisible characters: several code points are missing (U+00AD, U+115F, U+1160, U+180E, U+3164), and they are not
-  checked in mod, file-type and journal names.
 
 ### Memory of other processes
 - explorer and the svchosts of DcomLaunch, Appinfo, DPS, DiagTrack and PcaSvc:
@@ -99,17 +112,9 @@ guide's javaw memory strings, are implemented and are not listed here.
 - Random 8 to 12 character exe names in Desktop or Downloads.
 
 ### javaw memory strings
-- Missing from the signatures:
-  - Troxill `3YT,<2` and `51.38.144.18`;
-  - Blessed `212.113.106.115`;
-  - DreamPool `forge.commons.`;
-  - the inject-hitboxes ASMEventHandler line;
-  - `by.kayn`;
-  - `vec.dll`.
 - Count or context rules: pipe runs, `Hitbox:` / `Reach:`, `chs/Profiller`, Cortex names, `E S P` and others.
 
 ### Collectors that do not exist
-- Drivers and Code Integrity (driver cheats, test signing, vulnerable drivers).
 - Recent `.lnk` files.
 - USB storage history.
 - ShellBags.
@@ -127,7 +132,9 @@ guide's javaw memory strings, are implemented and are not listed here.
   - Anapa, Ammit, Niobium, Nemezida, Storm, Rasty Legit;
   - Jessica, BetterClicker, CelestialBaritone.
 - Guide tokens: nodus, arbuz, ghost_client, clean-main, netlimiter, hakari, jessica.
-- vec.dll disguise names (`svhost.exe`, `9_.dll`, `start.dll`, `adobe audition.dll`); typo-squats of system names.
+- vec.dll disguise names (`svhost.exe`, `9_.dll`, `start.dll`, `adobe audition.dll`); typo-squats of system names. The
+  name `vec.dll` itself, its size and its path in memory are detected.
+- "nodus" is a cheat-mod token but not yet a program-name token.
 - Defender ML threat names get no special handling (by design they are not an accusation).
 
 ## Rejected or deferred in the proposals
@@ -150,6 +157,7 @@ guide's javaw memory strings, are implemented and are not listed here.
   - WordWheelQuery.
 - Running the player's files to see what opens: never.
 - Quality-of-life mods as a per-server policy: they are a fixed banned-utility warning today.
+- Out of scope: kernel drivers and Code Integrity (driver cheats, test signing, vulnerable drivers).
 - Deferred:
   - jump lists;
   - AmCache and ShimCache (need raw NTFS or VSS reads);

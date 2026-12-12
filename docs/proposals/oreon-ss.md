@@ -309,6 +309,10 @@ Cross-cutting requirements:
   - [info] Real-time protection off.
 
 ### 15. Drivers + CodeIntegrity (Ammit)
+
+> **Out of scope (decided 2026-12):** kernel drivers, driver cheats and Code Integrity are not quirk's work. The
+> proposal below is kept for reference only and will not be implemented.
+
 - **Manual:** P20–21 §2.6, Ammit ("driver cheat"). Look at demand-start drivers that are unsigned, have a non-Windows description and are small. The screenshots show `amdxata.sys` (legitimate, used as an example) and `NTIOLib` ("Copyright (C) 2008-2009 MSI").
 - **Collect (new task):**
   - `EnumServicesStatusExW(SERVICE_DRIVER, SERVICE_STATE_ALL)` + `QueryServiceConfigW` (start type, ImagePath).

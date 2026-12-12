@@ -277,7 +277,7 @@ def test_short_doomsday_strings_are_not_matched_in_jars():
     from quirk_server import signatures as sig
     from quirk_server.modcheck import deep
 
-    weak = {s.pattern for s in sig.MEMORY_SIGNATURES if sig.needs_corroboration(s)}
+    weak = {s.pattern for s in sig.MEMORY_SIGNATURES if sig.needs_corroboration(s) and s.client == "Doomsday"}
     assert weak == {"VURwU", "mz42dq", "pHaPUMq", "JJJJnnnn"}
     assert not weak & set(deep._Matchers().variant_sig)
 
