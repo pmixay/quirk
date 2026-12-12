@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth, clients, embed, eta, overview, pins as P, store
+from .. import health as scan_health
 from ..agent_api import AgentService
 from ..analysis import STAGE_TITLES, AnalysisRunner
 from ..analysis.context import unpack_raw
@@ -504,6 +505,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "stages": stages,
             # general facts, shown in place of the old timeline
             "overview": overview.overview(core.db, pid),
+            # critical checks that broke (why the scan is an error); the
+            # technical reason is for admins only
+            "failures": [f if user.is_admin else {"kind": f["kind"], "title": f["title"]}
+                         for f in scan_health.failures(core.db, pid)],
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             # Remaining seconds at `now` from the same model as the agent's ETA.
             "eta": eta.scan_eta(core.db, row, sess, [s.kind for s in PLAN], now) if running else None,

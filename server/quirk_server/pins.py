@@ -5,12 +5,16 @@ PINs skip the look-alike characters ``0 O 1 I``; validation accepts all 36.
 
 Lifecycle (``pins.status``)::
 
-    created ──download──▶ downloaded ──agent connects──▶ in_progress ──▶ finished
+    created ──download──▶ downloaded ──agent connects──▶ in_progress ──▶ finished / error
        │                      │                              │  ▲
        └──── expires_at ──────┴──▶ expired                   ▼  │ (agent resumes)
                                                             lost ──▶ failed (timeout)
     any non-final state ──moderator──▶ revoked
     in_progress ──agent abort / protocol violation──▶ failed
+
+A scan that ran its whole plan ends as ``error`` instead of ``finished`` when
+a critical check broke (see ``health.py``). Re-analysis can move it between
+the two once a server-side failure is fixed.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ CREATED = "created"
 DOWNLOADED = "downloaded"
 IN_PROGRESS = "in_progress"
 FINISHED = "finished"
+ERROR = "error"
 LOST = "lost"
 FAILED = "failed"
 EXPIRED = "expired"
@@ -36,6 +41,7 @@ STATUS_LABELS = {
     DOWNLOADED: "Downloaded",
     IN_PROGRESS: "In progress",
     FINISHED: "Finished",
+    ERROR: "Error",
     LOST: "Connection lost",
     FAILED: "Failed",
     EXPIRED: "Expired",
@@ -47,7 +53,9 @@ ACTIVATABLE = frozenset({CREATED, DOWNLOADED})
 #: States with an agent session that may still send data.
 LIVE = frozenset({IN_PROGRESS, LOST})
 #: States that never change again.
-FINAL = frozenset({FINISHED, FAILED, EXPIRED, REVOKED})
+FINAL = frozenset({FINISHED, ERROR, FAILED, EXPIRED, REVOKED})
+#: States of a scan that ran its whole plan.
+COMPLETED = frozenset({FINISHED, ERROR})
 
 
 def is_valid(pin: str) -> bool:

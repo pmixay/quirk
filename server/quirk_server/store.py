@@ -65,12 +65,34 @@ def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str, str
     return out
 
 
+def settle_status(db: Database, pin_id: int) -> str | None:
+    """A completed scan is ``error`` while a critical check has failed, else ``finished``.
+
+    Called after every analysis, so a server-side failure fixed by re-analysis
+    turns the scan back into ``finished`` (and a late analysis failure turns it
+    into ``error``). Other statuses are returned unchanged.
+    """
+    from . import health
+    from . import pins as P
+
+    status = db.scalar("SELECT status FROM pins WHERE id = ?", (pin_id,))
+    if status in P.COMPLETED:
+        want = P.ERROR if health.failures(db, pin_id) else P.FINISHED
+        if want != status:
+            db.execute("UPDATE pins SET status = ? WHERE id = ?", (want, pin_id))
+            add_event(db, pin_id, "error" if want == P.ERROR else "info",
+                      "Scan marked as error: a critical check failed." if want == P.ERROR
+                      else "All critical checks are complete now: scan marked as finished.")
+            status = want
+    return status
+
+
 def recompute_verdict(db: Database, pin_id: int) -> str | None:
     """Verdict (clean / suspicious / cheater) from the score."""
     findings = collect_findings(db, pin_id)
     total = score([(s, c) for s, c, _, _ in findings])
     top = max_severity([s for s, _, _, _ in findings])
-    status = db.scalar("SELECT status FROM pins WHERE id = ?", (pin_id,))
+    status = settle_status(db, pin_id)
     verdict = verdict_for(total)
     if verdict == "clean" and status != "finished":
         verdict = None  # not enough data yet to call it clean

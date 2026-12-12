@@ -138,7 +138,7 @@
 
     const STATUS_CLASS = {
         created: "b-neutral", downloaded: "b-accent", in_progress: "b-accent b-live", finished: "b-green",
-        lost: "b-amber", failed: "b-red", expired: "b-neutral", revoked: "b-neutral",
+        error: "b-red", lost: "b-amber", failed: "b-red", expired: "b-neutral", revoked: "b-neutral",
     };
     const VERDICT_CLASS = { cheater: "b-red", suspicious: "b-amber", clean: "b-green" };
     const LIVE = ["created", "downloaded", "in_progress", "lost"];
@@ -212,7 +212,7 @@
         const filter = h("select", null,
             h("option", { value: "", text: "All statuses" }),
             [["created", "Not activated"], ["downloaded", "Downloaded"], ["in_progress", "In progress"], ["finished", "Finished"],
-             ["lost", "Connection lost"], ["failed", "Failed"], ["expired", "Expired"], ["revoked", "Revoked"]].map(function (s) {
+             ["error", "Error"], ["lost", "Connection lost"], ["failed", "Failed"], ["expired", "Expired"], ["revoked", "Revoked"]].map(function (s) {
                 return h("option", { value: s[0], text: s[1] });
             }));
         const searchIn = h("input", { placeholder: "Search PIN or player" });
@@ -372,8 +372,22 @@
 
         const side = h("div", { class: "stack" }, overviewView(d, ticks), d.debug ? debugView(d) : null);
         startClock(ticks);
-        return h("div", { class: "stack" }, head, progress, d.no_game ? noGameBanner() : null,
+        return h("div", { class: "stack" }, head, progress,
+            d.failures && d.failures.length ? failureBanner(d.failures) : null, d.no_game ? noGameBanner() : null,
             h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
+    }
+
+    // Critical checks that broke: why the scan is an error and not finished.
+    function failureBanner(failures) {
+        return h("div", { class: "card banner-warn banner-error", role: "alert" },
+            h("span", { class: "banner-icon", text: "\u00d7" }),
+            h("div", { class: "banner-body" },
+                h("span", { class: "banner-title", text: "Scan incomplete: " + failures.length +
+                    (failures.length === 1 ? " critical check failed" : " critical checks failed") }),
+                h("ul", { class: "banner-list" }, failures.map(function (f) {
+                    return h("li", null, h("b", { text: f.title }), f.reason ? h("span", { class: "muted", text: " \u2014 " + f.reason }) : null);
+                })),
+                h("span", { class: "banner-text muted", text: "Findings of the other checks are kept. The result cannot be called clean; ask the player to run the check again." })));
     }
 
     function noGameBanner() {

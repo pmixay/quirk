@@ -33,7 +33,14 @@ detection with its justification. The player never sees results.
 1. **PIN** — the moderator creates a PIN (6 characters `0-9A-Z`). It is valid 15 minutes after
    creation, plus 15 more once the scan starts; a scan still running at the deadline is stopped
    (partial results are kept).
-   Status: *Not activated → Downloaded → In progress → Finished*, or *Expired / Connection lost / Failed / Revoked*.
+   Status: *Not activated → Downloaded → In progress → Finished*, or *Error / Expired / Connection lost / Failed / Revoked*.
+   A scan that ran every step ends as **Error** instead of Finished when a critical part broke: a collector
+   failed on the agent, a task could not be prepared or its result could not be analysed on the server, or
+   the memory scanner could not open any game process. The panel lists the broken checks in a red banner
+   (the technical reason only for admins), and such a scan is never called Clean. What the player's Windows
+   setup decides (a disabled USN journal or event log channel, no prefetch folder, an unreachable DNS cache)
+   stays a finding of its check and never makes the scan an error; failed uploads of unknown mods do not count
+   either. A re-analysis that fixes a server-side failure turns the scan back into Finished.
 2. **Download** — the public page only offers the file after the server verified the PIN is valid and
    not expired. The server copies the CI-built `quirk.exe`, writes the PIN, a random per-download token,
    its URL and its public key into a reserved slot of the binary, and serves it as `quirk-<PIN>.exe`.

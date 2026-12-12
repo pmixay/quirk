@@ -227,6 +227,12 @@ tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .banner-icon { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--amber); color: #1d1300; font: 800 16px/1 var(--head); }
 .banner-title { font-size: 15px; font-weight: 700; color: var(--amber); }
 .banner-text { color: var(--text); font-size: 14px; }
+.banner-error { border-color: var(--red); align-items: flex-start; }
+.banner-error .banner-icon { background: var(--red); color: #2a0006; }
+.banner-error .banner-title { color: var(--red); }
+.banner-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.banner-body .muted { color: var(--text-2); }
+.banner-list { margin: 0; padding-left: 18px; font-size: 14px; overflow-wrap: anywhere; }
 .stage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .stage-name { font: 600 20px var(--head); }
 .stage-pct { font: 700 30px var(--head); color: var(--accent); }
