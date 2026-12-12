@@ -517,6 +517,24 @@
         return h("span", null, "Changed " + scanRel(r.changed_at, ref), h("span", { class: "muted", text: " · " + items }));
     }
 
+    // The server the running game is on (from its log, or its launch arguments).
+    function serverEl(sv) {
+        if (!sv) return null;
+        const file = sv.source ? sv.source.split("\\").pop() : null;
+        const note = function (text) { return text ? h("span", { class: "muted", text: " \u00b7 " + text }) : null; };
+        const when = sv.time ? "joined at " + sv.time : null;
+        if (sv.state === "connected")
+            return h("span", { "data-tip": sv.source ? "Last server join in " + sv.source + ". Versions before 1.20.2 do not log leaving a server." : "" },
+                h("b", { text: sv.address }), note(when));
+        if (sv.state === "disconnected" && sv.address)
+            return h("span", { "data-tip": sv.source || "" }, sv.address,
+                note([when, sv.left_at ? "left at " + sv.left_at : "left"].filter(Boolean).join(", ")));
+        if (sv.state === "singleplayer") return h("span", { "data-tip": sv.source || "", text: "Singleplayer world" });
+        if (sv.state === "disconnected") return h("span", { class: "muted", "data-tip": sv.source || "", text: "Left the singleplayer world" });
+        if (sv.state === "launched") return h("span", null, h("b", { text: sv.address }), note("launched straight into it"));
+        return h("span", { class: "muted", "data-tip": file ? "Nothing in " + file : "", text: "Not on a server" });
+    }
+
     function overviewView(d, ticks) {
         const o = d.overview || {};
         const sys = o.system || {};
@@ -530,6 +548,7 @@
         row("Player", d.player || h("span", { class: "muted", text: "Not seen yet" }));
         row("Scan time", scanTime(d, ticks));
         row("Minecraft", gamesEl(o, d));
+        row("Server", serverEl(o.server));
         row("Recycle Bin", recycleEl(o, d, ref));
         row("Windows", sys.os);
         row("Hardware", [sys.cpu, sys.ram_gb ? sys.ram_gb + " GB RAM" : null].filter(Boolean).join(" · "));

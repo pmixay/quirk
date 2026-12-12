@@ -25,7 +25,7 @@ def _db(tmp_path: Path, **raws) -> tuple[Database, int]:
 
 def test_nothing_collected_yet(tmp_path):
     db, pin_id = _db(tmp_path)
-    assert overview.overview(db, pin_id) == {"games": None, "system": None, "recycle_bin": None}
+    assert overview.overview(db, pin_id) == {"games": None, "server": None, "system": None, "recycle_bin": None}
 
 
 def test_games_versions_and_launchers(tmp_path):
@@ -58,3 +58,46 @@ def test_system_and_recycle_bin(tmp_path):
     assert o["system"] == {"os": "Windows 11 Pro 24H2 (build 26100)", "cpu": "Ryzen 7", "ram_gb": 32, "boot_at": 2800}
     assert o["recycle_bin"] == {"changed_at": 950, "items": 2, "last_deleted_at": 900}
     assert overview.recycle_bin({"entries": [], "bins": []}) == {"changed_at": None, "items": 0, "last_deleted_at": None}
+
+
+def _log(path: str, text: str, mtime: int) -> dict:
+    import base64
+
+    return {"path": path, "modified_unix": mtime, "data": base64.b64encode(text.encode()).decode()}
+
+
+GAME = {"processes": [{"pid": 10, "name": "javaw.exe", "cmdline": FABRIC, "start_time_unix": 1000}]}
+LATEST = "C:\\Users\\steve\\AppData\\Roaming\\.minecraft\\logs\\latest.log"
+
+
+def test_connected_server_from_the_game_log():
+    log = ("[12:00:01] [Render thread/INFO]: Setting user: Steve\n"
+           "[12:03:10] [Render thread/INFO]: Connecting to old.example.net, 25565\n"
+           "[12:04:00] [Render thread/INFO]: Client disconnected with reason: Disconnected\n"
+           "[12:05:42] [Render thread/INFO]: Connecting to play.example.net, 25570\n")
+    files = {"files": [_log(LATEST, log, 2000),
+                       _log("C:\\old\\logs\\latest.log", "[09:00:00] [main/INFO]: Connecting to stale.example.net, 25565\n", 500)]}
+    assert overview.server(GAME, files) == {"state": "connected", "address": "play.example.net:25570", "time": "12:05:42",
+                                            "source": LATEST}
+
+
+def test_left_server_singleplayer_and_main_menu():
+    left = "[10:00:00] [Render thread/INFO]: Connecting to mc.example.net, 25565\n[10:10:00] [Render thread/INFO]: Client disconnected with reason: Kicked\n"
+    s = overview.server(GAME, {"files": [_log(LATEST, left, 2000)]})
+    assert (s["state"], s["address"], s["time"], s["left_at"]) == ("disconnected", "mc.example.net", "10:00:00", "10:10:00")
+    sp = "[10:00:00] [Server thread/INFO]: Starting integrated minecraft server version 1.21.1\n"
+    assert overview.server(GAME, {"files": [_log(LATEST, sp, 2000)]})["state"] == "singleplayer"
+    menu = "[10:00:00] [Render thread/INFO]: Setting user: Steve\n"
+    assert overview.server(GAME, {"files": [_log(LATEST, menu, 2000)]})["state"] == "none"
+    # a log older than the running game is from an earlier session
+    assert overview.server(GAME, {"files": [_log(LATEST, left, 100)]}) is None
+
+
+def test_server_from_the_launch_arguments_and_no_game():
+    quick = {"processes": [{"pid": 10, "name": "javaw.exe", "start_time_unix": 1000,
+                            "cmdline": FABRIC + " --quickPlayMultiplayer mc.example.net:25566"}]}
+    assert overview.server(quick, None) == {"state": "launched", "address": "mc.example.net:25566", "time": None, "source": None}
+    old = {"processes": [{"pid": 10, "name": "javaw.exe", "cmdline": LUNAR + " --server mc.example.net --port 25565"}]}
+    assert overview.server(old, {"files": []})["address"] == "mc.example.net"
+    assert overview.server({"processes": []}, {"files": [_log(LATEST, "Connecting to a.net, 25565", 2000)]}) is None
+    assert overview.server(None, None) is None

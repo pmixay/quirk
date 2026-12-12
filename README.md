@@ -59,7 +59,8 @@ detection with its justification. The player never sees results.
    **Suspicious**; otherwise **Clean**. The panel lists findings by level (Detects / Warnings /
    Info) with the per-check data under Details. Next to them, the Overview shows the player's nickname,
    the scan time (live, with the ETA, while it runs), the Minecraft version of each running game (or that none
-   runs), when the Recycle Bin last changed relative to the scan, and the PC's Windows, CPU, RAM and boot time.
+   runs), the server the game is on (the last "Connecting to" line of its log written since the game started,
+   whether it left it or is in a singleplayer world; or the server it was launched straight into), when the Recycle Bin last changed relative to the scan, and the PC's Windows, CPU, RAM and boot time.
    Until the player downloads the scanner, a PIN has "Copy PIN" and "Copy download link" buttons in the list
    and on its page.
 
