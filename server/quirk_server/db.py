@@ -147,6 +147,8 @@ CREATE INDEX IF NOT EXISTS events_pin ON events(pin_id, id);
 ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("sessions", "plan_weights", "TEXT"),
     ("sessions", "task_fraction", "REAL"),
+    # why a scan is an error (health.ORDER): failed / partial / unsupported / skipped
+    ("pins", "error_kind", "TEXT"),
 )
 
 

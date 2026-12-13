@@ -14,12 +14,21 @@ score ≥ 12 → **Suspicious**; otherwise **Clean**. Weak signals together are 
 alone never makes a player a cheater. The panel shows findings in a Detects / Warnings / Info switcher
 (each with its source check) and the raw per-check data under Details.
 
-**Incomplete scans.** A scan whose critical part broke ends as **Error**, not Finished, and its verdict is never
-**Clean** (`server/quirk_server/health.py`): a collector that failed on the agent, a task the server could not
-prepare, a result the server could not analyse (or a mod scan result the checker could not use), or a memory scan
-that could not open any game process. Windows-setup cases (USN journal off, an event log channel disabled, no
-prefetch folder, no DNS cache) are reported inside the check's result and stay findings of that check; uploads of
-unknown mods are best effort. The status is settled again after every analysis, so a re-analysis can fix it.
+**Incomplete scans.** A scan whose critical check did not fully run ends as **Error**, not Finished, and its verdict
+is never **Clean** (`server/quirk_server/health.py`). Each such check, and the scan (the most serious one), has a
+justification:
+
+| Justification | When |
+|---|---|
+| Failed | A collector failed or crashed on the agent; the server could not prepare the task or analyse its result (or could not use a mod scan result); a memory scan or JVM probe read no game process |
+| Partially completed | The memory scanner or the JVM probe read some of the game processes, not all |
+| Unsupported | The collector or the JVM probe says it does not support this PC (e.g. a 32-bit Java) |
+| Skipped intentionally | No Minecraft was running, so the memory scan and the JVM probe were skipped |
+
+Windows-setup cases (USN journal off, an event log channel disabled, no prefetch folder, no DNS cache) are reported
+inside the check's result and stay findings of that check; steps with nothing to inspect (no DLLs, no traced files)
+and uploads of unknown mods are not counted. The status is settled again after every analysis, so a re-analysis can
+fix it.
 
 "T0" below is when the PIN was created, i.e. when the player was called for the check. **"In the window"** means
 from 30 minutes before T0 onwards (`QUIRK_RECENT_WINDOW_MINUTES`): players often clean up right before they are

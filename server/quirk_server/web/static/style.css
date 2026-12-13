@@ -230,6 +230,11 @@ tr.click:hover td { background: rgba(76, 194, 122, .06); }
 .banner-error { border-color: var(--red); align-items: flex-start; }
 .banner-error .banner-icon { background: var(--red); color: #2a0006; }
 .banner-error .banner-title { color: var(--red); }
+.banner-error.soft { border-color: var(--amber); }
+.banner-error.soft .banner-icon { background: var(--amber); color: #1d1300; }
+.banner-error.soft .banner-title { color: var(--amber); }
+.badge.sm { height: 20px; padding: 0 8px; font-size: 11px; vertical-align: 1px; }
+.banner-list li + li { margin-top: 3px; }
 .banner-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .banner-body .muted { color: var(--text-2); }
 .banner-list { margin: 0; padding-left: 18px; font-size: 14px; overflow-wrap: anywhere; }

@@ -143,7 +143,19 @@
     const VERDICT_CLASS = { cheater: "b-red", suspicious: "b-amber", clean: "b-green" };
     const LIVE = ["created", "downloaded", "in_progress", "lost"];
 
-    function statusBadge(p) { return h("span", { class: "badge " + (STATUS_CLASS[p.status] || "b-neutral"), text: p.status_label }); }
+    // Why an error scan is incomplete. Broken checks are red; checks the scanner
+    // could not or chose not to run (no game) are amber.
+    const ERROR_KINDS = {
+        failed: { label: "Failed", cls: "b-red", tip: "A check broke: its collector crashed on the player's PC, or the server could not prepare or analyse it." },
+        partial: { label: "Partially completed", cls: "b-red", tip: "A check ran but covered only part of what it was sent to do." },
+        unsupported: { label: "Unsupported", cls: "b-amber", tip: "The scanner cannot do this check on the player's PC." },
+        skipped: { label: "Skipped intentionally", cls: "b-amber", tip: "The check was skipped on purpose: Minecraft was not running, so the game itself was not inspected." },
+    };
+    function statusBadge(p) {
+        const k = p.status === "error" ? ERROR_KINDS[p.error_kind] : null;
+        if (k) return h("span", { class: "badge " + k.cls, "data-tip": k.tip, text: "Error \u00b7 " + k.label });
+        return h("span", { class: "badge " + (STATUS_CLASS[p.status] || "b-neutral"), text: p.status_label });
+    }
     function verdictBadge(p) {
         if (!p.verdict) return null;
         return h("span", { class: "badge " + (VERDICT_CLASS[p.verdict] || "b-neutral"), text: p.verdict_label });
@@ -373,21 +385,27 @@
         const side = h("div", { class: "stack" }, overviewView(d, ticks), d.debug ? debugView(d) : null);
         startClock(ticks);
         return h("div", { class: "stack" }, head, progress,
-            d.failures && d.failures.length ? failureBanner(d.failures) : null, d.no_game ? noGameBanner() : null,
+            d.failures && d.failures.length ? failureBanner(d) : d.no_game ? noGameBanner() : null,
             h("div", { class: "detail-grid" }, findingsSwitcher(d), side));
     }
 
     // Critical checks that broke: why the scan is an error and not finished.
-    function failureBanner(failures) {
-        return h("div", { class: "card banner-warn banner-error", role: "alert" },
-            h("span", { class: "banner-icon", text: "\u00d7" }),
+    function failureBanner(d) {
+        const failures = d.failures;
+        const k = ERROR_KINDS[d.error_kind] || ERROR_KINDS.failed;
+        const soft = k.cls === "b-amber";
+        return h("div", { class: "card banner-warn banner-error" + (soft ? " soft" : ""), role: "alert" },
+            h("span", { class: "banner-icon", text: soft ? "!" : "\u00d7" }),
             h("div", { class: "banner-body" },
-                h("span", { class: "banner-title", text: "Scan incomplete: " + failures.length +
-                    (failures.length === 1 ? " critical check failed" : " critical checks failed") }),
+                h("span", { class: "banner-title", text: "Scan incomplete \u2014 " + k.label.toLowerCase() + ": " + failures.length +
+                    (failures.length === 1 ? " critical check did not fully run" : " critical checks did not fully run") }),
                 h("ul", { class: "banner-list" }, failures.map(function (f) {
-                    return h("li", null, h("b", { text: f.title }), f.reason ? h("span", { class: "muted", text: " \u2014 " + f.reason }) : null);
+                    const t = ERROR_KINDS[f.type] || ERROR_KINDS.failed;
+                    return h("li", null, h("span", { class: "badge sm " + t.cls, "data-tip": t.tip, text: t.label }), " ",
+                        h("b", { text: f.title }), f.reason ? h("span", { class: "muted", text: " \u2014 " + f.reason }) : null);
                 })),
-                h("span", { class: "banner-text muted", text: "Findings of the other checks are kept. The result cannot be called clean; ask the player to run the check again." })));
+                h("span", { class: "banner-text muted", text: "Findings of the other checks are kept. The result cannot be called clean; ask the player to run the check again" +
+                    (failures.some(function (f) { return f.type === "skipped"; }) ? " with Minecraft open." : ".") })));
     }
 
     function noGameBanner() {

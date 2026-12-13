@@ -148,6 +148,9 @@ def pin_summary(row: Any) -> dict[str, Any]:
         "note": row["note"],
         "status": status,
         "status_label": P.STATUS_LABELS.get(status, status),
+        # why an error scan is incomplete: failed / partial / unsupported / skipped
+        "error_kind": row["error_kind"] if status == P.ERROR else None,
+        "error_label": scan_health.LABELS.get(row["error_kind"]) if status == P.ERROR else None,
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
         "activated_at": row["activated_at"],
@@ -507,7 +510,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "overview": overview.overview(core.db, pid),
             # critical checks that broke (why the scan is an error); the
             # technical reason is for admins only
-            "failures": [f if user.is_admin else {"kind": f["kind"], "title": f["title"]}
+            "failures": [f if user.is_admin else {k: f[k] for k in ("kind", "title", "type")}
                          for f in scan_health.failures(core.db, pid)],
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             # Remaining seconds at `now` from the same model as the agent's ETA.

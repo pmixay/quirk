@@ -66,7 +66,8 @@ def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str, str
 
 
 def settle_status(db: Database, pin_id: int) -> str | None:
-    """A completed scan is ``error`` while a critical check has failed, else ``finished``.
+    """A completed scan is ``error`` while a critical check did not fully run,
+    else ``finished``; ``pins.error_kind`` holds the justification.
 
     Called after every analysis, so a server-side failure fixed by re-analysis
     turns the scan back into ``finished`` (and a late analysis failure turns it
@@ -75,14 +76,19 @@ def settle_status(db: Database, pin_id: int) -> str | None:
     from . import health
     from . import pins as P
 
-    status = db.scalar("SELECT status FROM pins WHERE id = ?", (pin_id,))
+    row = db.query_one("SELECT status, error_kind FROM pins WHERE id = ?", (pin_id,))
+    status = row["status"] if row else None
     if status in P.COMPLETED:
-        want = P.ERROR if health.failures(db, pin_id) else P.FINISHED
-        if want != status:
-            db.execute("UPDATE pins SET status = ? WHERE id = ?", (want, pin_id))
-            add_event(db, pin_id, "error" if want == P.ERROR else "info",
-                      "Scan marked as error: a critical check failed." if want == P.ERROR
-                      else "All critical checks are complete now: scan marked as finished.")
+        failed = health.failures(db, pin_id)
+        kind = health.justification(failed)
+        want = P.ERROR if failed else P.FINISHED
+        if (want, kind) != (status, row["error_kind"]):
+            db.execute("UPDATE pins SET status = ?, error_kind = ? WHERE id = ?", (want, kind, pin_id))
+            if want == P.ERROR:
+                add_event(db, pin_id, "error", f"Scan marked as error ({health.LABELS[kind].lower()}): "
+                          + ", ".join(f"{f['title']} ({health.LABELS[f['type']].lower()})" for f in failed))
+            elif status != want:
+                add_event(db, pin_id, "info", "All critical checks are complete now: scan marked as finished.")
             status = want
     return status
 

@@ -1,4 +1,5 @@
-"""A scan with a broken critical check ends as ``error``, not ``finished``.
+"""A scan with a critical check that did not fully run ends as ``error``, not
+``finished``, with a justification: failed, partial, unsupported or skipped.
 
 Windows-setup problems (a disabled journal, an event log channel, no prefetch
 folder) stay findings of their stage and never make the scan an error.
@@ -47,7 +48,8 @@ def test_failed_collector_is_an_error(env):
     client, core = env
     pin, d = _scan(client, core, fail={"memory_scan", "usn_journal"})
     assert d["status"] == "error" and d["status_label"] == "Error"
-    assert [f["kind"] for f in d["failures"]] == ["memory_scan", "usn_journal"]
+    assert (d["error_kind"], d["error_label"]) == ("failed", "Failed")
+    assert [(f["kind"], f["type"]) for f in d["failures"]] == [("memory_scan", "failed"), ("usn_journal", "failed")]
     assert "memory_scan collector crashed" in d["failures"][0]["reason"]
     assert d["verdict"] != "clean"  # an incomplete scan is never called clean
     assert any("Scan ended with errors" in e["message"] for e in d["events"])
@@ -72,7 +74,32 @@ def test_windows_setup_problems_are_not_errors(env):
 
     _, d = _scan(client, core, mutate=mutate)
     assert d["status"] == "finished", d["failures"]
-    assert d["failures"] == []
+    assert d["failures"] == [] and d["error_kind"] is None
+
+
+def test_unsupported_collector(env):
+    client, core = env
+
+    def run(agent):
+        reply = agent.answer_challenge()
+        while reply["type"] == "task":
+            if reply["spec"]["kind"] == "bam":
+                reply = agent.send({"type": "task_failed", "task_id": reply["id"], "elapsed_ms": 1, "error": "unsupported platform"})
+            else:
+                reply = agent.send({"type": "result", "task_id": reply["id"], "elapsed_ms": 1, "result": benign_result(reply)})
+        return reply
+
+    pin = new_pin(client)
+    exe, payload = download(client, pin)
+    agent = FakeAgent(client, exe, payload)
+    agent.hello()
+    assert run(agent)["type"] == "done"
+    wait_analysis(core, pin)
+    d = client.get(f"/api/panel/pins/{pin}").json()
+    assert (d["status"], d["error_kind"]) == ("error", "unsupported")
+    assert [(f["kind"], f["type"]) for f in d["failures"]] == [("bam", "unsupported")]
+    row = next(p for p in client.get("/api/panel/pins").json()["pins"] if p["pin"] == pin)
+    assert row["error_label"] == "Unsupported"
 
 
 def test_failed_upload_is_not_an_error(tmp_path):
@@ -94,7 +121,7 @@ def test_moderators_get_no_technical_reason(env):
     with TestClient(client.app) as other:
         assert other.post("/api/auth/login", json={"username": "helper", "password": "helper password 1"}).status_code == 200
         f = other.get(f"/api/panel/pins/{pin}").json()["failures"]
-    assert f == [{"kind": "bam", "title": d["failures"][0]["title"]}]
+    assert f == [{"kind": "bam", "title": d["failures"][0]["title"], "type": "failed"}]
 
 
 # -- unit level ---------------------------------------------------------------
@@ -123,15 +150,62 @@ def test_server_side_failures(tmp_path):
     assert reasons["dll_scan"].startswith("Failed on the server")
 
 
-def test_memory_scanner_that_opened_nothing(tmp_path):
+def test_memory_scanner_that_opened_nothing_or_part(tmp_path):
     db, pin_id = _db(tmp_path, "finished")
     _result(db, pin_id, "memory_scan", raw={"processes": [{"pid": 1, "opened": False, "error": "access denied"},
                                                          {"pid": 2, "opened": False}]})
-    assert "access denied" in health.failures(db, pin_id)[0]["reason"]
+    [f] = health.failures(db, pin_id)
+    assert f["type"] == "failed" and "access denied" in f["reason"]
     db.execute("DELETE FROM results")
     _result(db, pin_id, "memory_scan", raw={"processes": [{"pid": 1, "opened": False}, {"pid": 2, "opened": True}]})
+    [f] = health.failures(db, pin_id)
+    assert f["type"] == "partial" and "1 of 2" in f["reason"]
+    db.execute("DELETE FROM results")
+    _result(db, pin_id, "memory_scan", raw={"processes": [{"pid": 2, "opened": True}]})
     _result(db, pin_id, "processes", raw={"processes": []})
     assert health.failures(db, pin_id) == []
+
+
+def test_jvm_probe_justifications(tmp_path):
+    db, pin_id = _db(tmp_path, "finished")
+    ok = {"pid": 1, "injected": True, "report": {"ok": True}}
+    cases = [
+        ([{"pid": 2, "injected": False, "error": "32-bit Java is not supported by the probe yet"}], "unsupported"),
+        ([ok, {"pid": 2, "injected": True, "report": {"ok": False, "error": "JVMTI unavailable"}}], "partial"),
+        ([{"pid": 2, "injected": False, "error": "did not finish in time"}], "failed"),
+        ([ok], None),
+    ]
+    for procs, want in cases:
+        db.execute("DELETE FROM results")
+        _result(db, pin_id, "jvm_probe", raw={"processes": procs})
+        got = health.failures(db, pin_id)
+        assert (got[0]["type"] if got else None) == want, procs
+
+
+def test_no_game_skips_are_intentional(tmp_path):
+    from quirk_server.plan import skipped_report
+
+    db, pin_id = _db(tmp_path, "finished")
+    for kind in ("memory_scan", "jvm_probe", "dll_scan", "stat_paths"):
+        db.execute("INSERT INTO results (pin_id, task_id, kind, received_at, analysis) VALUES (?, 0, ?, 0, ?)",
+                   (pin_id, kind, json.dumps(skipped_report(kind).to_dict())))
+    got = health.failures(db, pin_id)
+    # nothing-to-inspect steps (no DLLs, no traced files) are not counted
+    assert [(f["kind"], f["type"]) for f in got] == [("jvm_probe", "skipped"), ("memory_scan", "skipped")]
+
+
+def test_justification_is_the_most_serious_type(tmp_path):
+    assert health.justification([]) is None
+    assert health.justification([{"type": "skipped"}, {"type": "unsupported"}]) == "unsupported"
+    assert health.justification([{"type": "skipped"}, {"type": "partial"}, {"type": "failed"}]) == "failed"
+    db, pin_id = _db(tmp_path, "finished")
+    _result(db, pin_id, "bam", raw={"entries": []}, rep_error="analysis failed: boom")
+    db.execute("INSERT INTO results (pin_id, task_id, kind, received_at, error) VALUES (?, 3, 'services', 0, 'unsupported platform')", (pin_id,))
+    store.recompute_verdict(db, pin_id)
+    assert db.query_one("SELECT status, error_kind FROM pins")[:] == ("error", "failed")
+    db.execute("UPDATE results SET analysis = ? WHERE kind = 'bam'", (json.dumps(StageReport("bam", "bam").to_dict()),))
+    store.recompute_verdict(db, pin_id)
+    assert db.query_one("SELECT status, error_kind FROM pins")[:] == ("error", "unsupported")
 
 
 def test_reanalysis_settles_the_status(tmp_path):
@@ -141,7 +215,7 @@ def test_reanalysis_settles_the_status(tmp_path):
     assert db.scalar("SELECT status FROM pins") == "error"
     db.execute("UPDATE results SET analysis = ?", (json.dumps(StageReport("bam", "bam").to_dict()),))
     store.recompute_verdict(db, pin_id)
-    assert db.scalar("SELECT status FROM pins") == "finished"
+    assert db.query_one("SELECT status, error_kind FROM pins")[:] == ("finished", None)
     # statuses of scans that did not complete are left alone
     db.execute("UPDATE results SET error = 'x'")
     for status in ("in_progress", "lost", "failed", "revoked"):

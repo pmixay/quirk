@@ -450,11 +450,13 @@ class AgentService:
                     "weights": json.loads(weights_json), "spec": spec, "notices": plan_notices(actx)}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
         failed = health.failures(self.db, pin_id)
+        kind = health.justification(failed)
         if failed:
-            add_event(self.db, pin_id, "error", "Scan ended with errors: " + "; ".join(
-                f"{f['title']}: {f['reason']}" for f in failed)[:2000])
+            add_event(self.db, pin_id, "error", f"Scan ended with errors ({health.LABELS[kind].lower()}): " + "; ".join(
+                f"{f['title']} ({health.LABELS[f['type']].lower()}): {f['reason']}" for f in failed)[:2000])
         else:
             add_event(self.db, pin_id, "info", "Scan finished.")
+        c.execute("UPDATE pins SET error_kind = ? WHERE id = ?", (kind, pin_id))
         return self._close(c, sess, pin_id, P.ERROR if failed else P.FINISHED,
                            {"type": "done", "message": "Scan finished. Results were sent to your moderator.",
                             "notices": plan_notices(actx)})
