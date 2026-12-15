@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import pins as P
-from . import eta, protocol, store
+from . import eta, health, protocol, store
 from .analysis.context import AnalysisContext, pack_raw
 from .embed import Challenge, token_hash
 from .plan import PLAN, PLAN_KINDS, _arg_value, java_processes, looks_like_minecraft, skipped_report
@@ -449,8 +449,15 @@ class AgentService:
             return {"type": "task", "id": task_id, "label": step.label, "step": idx, "total": len(PLAN),
                     "weights": json.loads(weights_json), "spec": spec, "notices": plan_notices(actx)}
         c.execute("UPDATE sessions SET plan_index = ? WHERE id = ?", (idx, sess["id"]))
-        add_event(self.db, pin_id, "info", "Scan finished.")
-        return self._close(c, sess, pin_id, P.FINISHED,
+        failed = health.failures(self.db, pin_id)
+        kind = health.justification(failed)
+        if failed:
+            add_event(self.db, pin_id, "error", f"Scan ended with errors ({health.LABELS[kind].lower()}): " + "; ".join(
+                f"{f['title']} ({health.LABELS[f['type']].lower()}): {f['reason']}" for f in failed)[:2000])
+        else:
+            add_event(self.db, pin_id, "info", "Scan finished.")
+        c.execute("UPDATE pins SET error_kind = ? WHERE id = ?", (kind, pin_id))
+        return self._close(c, sess, pin_id, P.ERROR if failed else P.FINISHED,
                            {"type": "done", "message": "Scan finished. Results were sent to your moderator.",
                             "notices": plan_notices(actx)})
 
@@ -459,7 +466,7 @@ class AgentService:
         if status is not None:
             fields = "status = ?, finished_at = ?, current_task = NULL"
             params: list[Any] = [status, store.now()]
-            if status == P.FINISHED:
+            if status in P.COMPLETED:
                 fields += ", progress_pct = 100, progress_msg = 'Finished'"
             c.execute(f"UPDATE pins SET {fields} WHERE id = ?", (*params, pin_id))
         return reply

@@ -28,17 +28,20 @@ def _dns_cache(rep: StageReport, raw: dict) -> None:
         key = (name.lower(), DNS_TYPES.get(rtype, str(rtype)))
         rows.setdefault(key, [name, key[1], f"{sig.CHEAT_DOMAINS[domain]} server" if domain else ""])
     for domain, names in sorted(hits.items()):
-        # the site itself (bare or www.) is also what a browser visit resolves;
-        # other subdomains (api., auth., cdn. of a client) are the client talking
+        # the site itself (bare or www.) is what a browser visit resolves, and
+        # people read about cheats without using them: context only. Other
+        # subdomains (api., auth., cdn. of a client) are the client talking to
+        # its servers; still a warning, as a page on the site can load from
+        # them too.
         site_only = all(n.rstrip(".") in (domain, "www." + domain) for n in names)
         if site_only:
-            rep.add("warning", "Cheat client website in the DNS cache",
-                    f"{domain} was resolved on this PC recently (Windows keeps DNS answers for up to a day). "
-                    "A browser visit resolves it too.", "dns")
+            rep.add("info", "Cheat client website in the DNS cache",
+                    f"{domain} was resolved on this PC recently (Windows keeps DNS answers for up to a day), "
+                    "as a browser visit does.", "dns")
         else:
-            rep.add("detect", "Cheat client server in the DNS cache",
+            rep.add("warning", "Cheat client server in the DNS cache",
                     f"{', '.join(sorted(names))} resolved on this PC recently (Windows keeps DNS answers for up to a day).", "dns")
-        rep.evidence_for(sig.CHEAT_DOMAINS[domain], f"DNS cache: {', '.join(sorted(names))}", "warning" if site_only else "detect")
+            rep.evidence_for(sig.CHEAT_DOMAINS[domain], f"DNS cache: {', '.join(sorted(names))}", "warning")
     ordered = sorted(rows.values(), key=lambda r: (r[2] == "", r[0].lower(), r[1]))
     rep.table("DNS cache", ["Name", "Type", "Note"], ordered, cap=4096, open=bool(hits))
 
@@ -46,14 +49,10 @@ def _dns_cache(rep: StageReport, raw: dict) -> None:
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("system_info", "System")
     a = Anchors(ctx)
-    os_name = " ".join(x for x in (raw.get("os_product"), raw.get("os_display_version")) if x)
-    rep.stat("OS", f"{os_name} (build {raw.get('os_build', '?')})")
+    # Windows, CPU, RAM and boot time are on the check's Overview (overview.py)
     rep.stat("PC", f"{raw.get('username', '?')}@{raw.get('hostname', '?')}")
     rep.stat("Admin", "yes" if raw.get("elevated") else "no")
     uptime = int(raw.get("uptime_secs") or 0)
-    rep.stat("Uptime", f"{uptime // 3600}h {uptime % 3600 // 60}m")
-    rep.stat("RAM", f"{int(raw.get('ram_mb') or 0) // 1024} GB")
-    rep.stat("CPU", raw.get("cpu") or "?")
 
     if not raw.get("se_debug"):
         rep.add("info", "SeDebugPrivilege unavailable", "Some protected processes could not be inspected.")

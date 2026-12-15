@@ -253,14 +253,21 @@ def test_cheat_server_in_the_dns_cache(ctx):
         {"name": "Auth.Vape.GG.", "rtype": 5},
     ])
     found = dns_findings(rep)
-    assert [(f.severity, f.title) for f in found] == [("detect", "Cheat client server in the DNS cache")] * 2
+    assert [(f.severity, f.title) for f in found] == [("warning", "Cheat client server in the DNS cache")] * 2
     assert "api.doomsdayclient.com, doomsdayclient.com" in found[0].detail and "Doomsday" not in found[0].detail
     assert "auth.vape.gg" in found[1].detail
-    assert {(e.client, e.level) for e in rep.evidence} == {("Doomsday", "detect"), ("Vape", "detect")}
+    assert {(e.client, e.level) for e in rep.evidence} == {("Doomsday", "warning"), ("Vape", "warning")}
     t = table(rep, "DNS cache")
     assert [r[2] for r in t.rows] == ["Doomsday server", "Vape server", "Doomsday server", ""]
     assert t.rows[-1] == ["www.google.com", "A", ""]
     assert ("DNS cache", "4 names") in rep.summary
+
+
+def test_cheat_website_visit_is_context(ctx):
+    """The bare site or www. is what a browser visit resolves: info, and no client evidence."""
+    rep = run_system(ctx, [{"name": "www.doomsdayclient.com", "rtype": 1}, {"name": "vape.gg", "rtype": 1}])
+    assert [(f.severity, f.title) for f in dns_findings(rep)] == [("info", "Cheat client website in the DNS cache")] * 2
+    assert rep.evidence == []
 
 
 @pytest.mark.parametrize("name", ["notdoomsdayclient.com", "doomsdayclient.com.example.org", "vape.gg.evil.net",
@@ -304,8 +311,3 @@ def test_cheat_domain_table():
     assert sig.cheat_domain("CDN.DoomsdayClient.com.") == "doomsdayclient.com"
     assert sig.cheat_domain("doomsdayclient.co") is None
 
-
-def test_cheat_website_alone_is_a_warning(ctx):
-    """The bare site (or www.) is what a browser visit resolves too."""
-    found = dns_findings(run_system(ctx, [{"name": "doomsdayclient.com", "rtype": 1}, {"name": "www.vape.gg", "rtype": 1}]))
-    assert [(f.severity, f.title) for f in found] == [("warning", "Cheat client website in the DNS cache")] * 2

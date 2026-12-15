@@ -33,7 +33,21 @@ detection with its justification. The player never sees results.
 1. **PIN** — the moderator creates a PIN (6 characters `0-9A-Z`). It is valid 15 minutes after
    creation, plus 15 more once the scan starts; a scan still running at the deadline is stopped
    (partial results are kept).
-   Status: *Not activated → Downloaded → In progress → Finished*, or *Expired / Connection lost / Failed / Revoked*.
+   Status: *Not activated → Downloaded → In progress → Finished*, or *Error / Expired / Connection lost / Failed / Revoked*.
+   A scan that ran every step ends as **Error** instead of Finished when a critical check did not fully run,
+   with a justification (the most serious one among its checks):
+   - **Failed**: a collector failed or crashed on the agent, or the server could not prepare the task or analyse
+     its result; also a memory scan or JVM probe that could not read any game process.
+   - **Partially completed**: the memory scanner or the JVM probe read only some of the game processes.
+   - **Unsupported**: the scanner cannot do the check on this PC (e.g. the JVM probe and a 32-bit Java).
+   - **Skipped intentionally**: Minecraft was not running, so the memory scan and the JVM probe were skipped.
+
+   The status badge reads e.g. *Error · Partially completed* (red for failed / partial, amber for unsupported /
+   skipped), and a banner lists each check with its own justification (the technical reason only for admins).
+   Such a scan is never called Clean. What the player's Windows setup decides (a disabled USN journal or event
+   log channel, no prefetch folder, an unreachable DNS cache) stays a finding of its check and never makes the
+   scan an error; steps with nothing to inspect and failed uploads of unknown mods do not count either. A
+   re-analysis that fixes a server-side failure turns the scan back into Finished.
 2. **Download** — the public page only offers the file after the server verified the PIN is valid and
    not expired. The server copies the CI-built `quirk.exe`, writes the PIN, a random per-download token,
    its URL and its public key into a reserved slot of the binary, and serves it as `quirk-<PIN>.exe`.
@@ -50,7 +64,12 @@ detection with its justification. The player never sees results.
 5. **Verdict** — each finding is `info`, `warning` (shown as info with a "!") or `detect`.
    One detect makes the scan **Cheater**; warnings (and infos from several families) make it
    **Suspicious**; otherwise **Clean**. The panel lists findings by level (Detects / Warnings /
-   Info) with the per-check data under Details.
+   Info) with the per-check data under Details. Next to them, the Overview shows the player's nickname,
+   the scan time (live, with the ETA, while it runs), the Minecraft version of each running game (or that none
+   runs), the server the game is on (the last "Connecting to" line of its log written since the game started,
+   whether it left it or is in a singleplayer world; or the server it was launched straight into), when the Recycle Bin last changed relative to the scan, and the PC's Windows, CPU, RAM and boot time.
+   Until the player downloads the scanner, a PIN has "Copy PIN" and "Copy download link" buttons in the list
+   and on its page.
 
 See [`docs/detections.md`](docs/detections.md) for every check and its level.
 

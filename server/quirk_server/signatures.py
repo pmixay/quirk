@@ -13,6 +13,7 @@ name) — see ``analysis.memory``.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -30,6 +31,20 @@ class MemSig:
     exact: bool = False
     #: Minimum hit count before the finding is raised.
     min_count: int = 1
+    #: Family of signatures that back each other up (see :data:`SIGNATURE_GROUPS`):
+    #: once enough distinct members hit in one process, each counts as ``detect``.
+    group: str | None = None
+
+
+#: Doomsday's strings as they sit in the game's heap.
+DOOMSDAY_STRINGS = "doomsday-strings"
+#: Troxill's and Blessed's strings from the 6.0 guide (their obfuscated strings
+#: and the IP addresses of their servers).
+TROXILL_STRINGS = "troxill-strings"
+BLESSED_STRINGS = "blessed-strings"
+#: Distinct members of a group that must hit in one process (or one class
+#: space) before every member of it counts as ``detect``.
+SIGNATURE_GROUPS: dict[str, int] = {DOOMSDAY_STRINGS: 2, TROXILL_STRINGS: 2, BLESSED_STRINGS: 2}
 
 
 # ---------------------------------------------------------------------------
@@ -62,16 +77,49 @@ MEMORY_SIGNATURES: tuple[MemSig, ...] = (
     MemSig("chs/MM", "inject hitboxes", "detect", exact=True),
     MemSig("chs/EH", "inject hitboxes", "detect", exact=True),
     MemSig("chs/90", "AutoBuy v2", "detect", exact=True),
+    # how the inject hitboxes show up in the game's thread dump (6.0 guide)
+    MemSig("net.minecraftforge.ASMEventHandler.31.wait(long, int)", "inject hitboxes", "detect", exact=True),
+    # package of the "zero hits" hitbox and griefing mods (6.0 guide); with the
+    # separator after it, so the Turkish word "kaynak" never matches
+    MemSig("by.kayn.", "by.kayn hitboxes", "detect", exact=True),
+    MemSig("by/kayn/", "by.kayn hitboxes", "detect", exact=True),
     MemSig("BaoBab:", "LabyMod hitboxes", "detect", exact=True),
     MemSig("dreampool", "DreamPool", "warning", "detect"),
+    # DreamPool premium's package (6.0 guide); no mod or library uses it
+    MemSig("forge.commons.", "DreamPool", "detect", exact=True),
+    MemSig("forge/commons/", "DreamPool", "detect", exact=True),
+    # the injected vec.dll, as a path: a bare name would also match
+    # word2vec.dll. A path the game merely holds is possible, so a warning
+    # (the module list detects the DLL when it is loaded).
+    MemSig("\\vec.dll", "vec.dll", "warning", exact=True),
     # Distinct obfuscated strings published in the 6.0 guide (dated builds).
-    MemSig("sMS`EqNZ_U", "Doomsday", "detect", exact=True),
-    MemSig("DniuE^qJNEV", "Doomsday", "detect", exact=True),
-    MemSig("{qZ<Dq", "Blessed", "detect", exact=True),
-    MemSig("YXA[X^]A[X]Y[YYZ", "Troxill Free", "detect", exact=True),
-    MemSig("q^l;gd@Q", "Troxill Free", "detect", exact=True),
-    MemSig("YA[AXAXAX[", "Troxill Legit", "detect", exact=True),
-    MemSig("ruwxvuvyzyz}||}~", "Troxill Legit", "detect", exact=True),
+    MemSig("sMS`EqNZ_U", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("DniuE^qJNEV", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    # The strings a public Doomsday memory checker searches the game's heap for
+    # (docs/doomsday.md). Ten characters or more of random text: enough on their
+    # own. The short or repetitive ones could turn up by chance in a large heap,
+    # so alone they are context, and they count once another Doomsday string
+    # hits in the same process.
+    MemSig("iTxHWpLAud", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("&ARw`aXPUMQ8p", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("SEkQGOMFk]gRcHy`LH^", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("!>BGY#%/no", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("!e31[Mn.d'!", "Doomsday", "detect", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("pHaPUMq", "Doomsday", "info", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("mz42dq", "Doomsday", "info", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("JJJJnnnn", "Doomsday", "info", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("VURwU", "Doomsday", "info", exact=True, group=DOOMSDAY_STRINGS),
+    MemSig("{qZ<Dq", "Blessed", "detect", exact=True, group=BLESSED_STRINGS),
+    # Blessed's server: an address can also be a server the player joined, so
+    # alone it is a warning, and a detect next to another Blessed string.
+    MemSig("212.113.106.115", "Blessed", "warning", exact=True, group=BLESSED_STRINGS),
+    MemSig("YXA[X^]A[X]Y[YYZ", "Troxill Free", "detect", exact=True, group=TROXILL_STRINGS),
+    MemSig("q^l;gd@Q", "Troxill Free", "detect", exact=True, group=TROXILL_STRINGS),
+    # six characters: context alone, a detect next to another Troxill string
+    MemSig("3YT,<2", "Troxill Free", "info", exact=True, group=TROXILL_STRINGS),
+    MemSig("YA[AXAXAX[", "Troxill Legit", "detect", exact=True, group=TROXILL_STRINGS),
+    MemSig("ruwxvuvyzyz}||}~", "Troxill Legit", "detect", exact=True, group=TROXILL_STRINGS),
+    MemSig("51.38.144.18", "Troxill Legit", "warning", exact=True, group=TROXILL_STRINGS),
     MemSig("troxil", "Troxill", "warning", "detect"),
     # Client names (from the old checker's profiles). Plain-word hits can be
     # chat, player names or server MOTDs, so they need a code context to
@@ -118,6 +166,40 @@ MEMORY_SIGNATURES: tuple[MemSig, ...] = (
     MemSig("scaffold", "generic cheat feature", "info"),
     MemSig("Self Destruct", "Francium-style self destruct", "info", exact=True),
 )
+
+
+
+# the first segment starts with a letter: an IP address (``51.38.144.18``) is no path
+_CODE_PATH_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:[/.][A-Za-z0-9_$]+)+")
+
+
+_FILE_EXTENSIONS = (".dll", ".exe", ".jar", ".sys")
+
+
+def is_code_path(pattern: str) -> bool:
+    """A package, class or host path (``net/wurstclient``, ``chs/Main``,
+    ``doomsdayclient.com``), not random text that happens to hold a ``/`` or
+    ``.`` (``!>BGY#%/no``) and not a file name (``vec.dll``)."""
+    return bool(_CODE_PATH_RE.fullmatch(pattern)) and not pattern.lower().endswith(_FILE_EXTENSIONS)
+
+
+def needs_corroboration(s: MemSig) -> bool:
+    """A group member too weak to count alone: it never stands on its own
+    where there is no group to back it (jar constant pools)."""
+    return s.group is not None and s.severity != "detect"
+
+
+def corroborated(indices: Iterable[int]) -> set[int]:
+    """The indices into :data:`MEMORY_SIGNATURES`, out of ``indices`` (the
+    signatures that hit in one place), whose group has enough distinct members
+    among them to count as ``detect``."""
+    by_group: dict[str, set[int]] = {}
+    for idx in set(indices):
+        g = MEMORY_SIGNATURES[idx].group
+        if g is not None:
+            by_group.setdefault(g, set()).add(idx)
+    return {i for g, members in by_group.items() if len(members) >= SIGNATURE_GROUPS.get(g, 2) for i in members}
+
 
 #: Top-level domains of the cheat sites named in the sources; a memory
 #: signature ending in one of them (``doomsdayclient.com``) is a host name,

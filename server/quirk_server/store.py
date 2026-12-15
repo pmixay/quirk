@@ -65,12 +65,40 @@ def collect_findings(db: Database, pin_id: int) -> list[tuple[str, str, str, str
     return out
 
 
+def settle_status(db: Database, pin_id: int) -> str | None:
+    """A completed scan is ``error`` while a critical check did not fully run,
+    else ``finished``; ``pins.error_kind`` holds the justification.
+
+    Called after every analysis, so a server-side failure fixed by re-analysis
+    turns the scan back into ``finished`` (and a late analysis failure turns it
+    into ``error``). Other statuses are returned unchanged.
+    """
+    from . import health
+    from . import pins as P
+
+    row = db.query_one("SELECT status, error_kind FROM pins WHERE id = ?", (pin_id,))
+    status = row["status"] if row else None
+    if status in P.COMPLETED:
+        failed = health.failures(db, pin_id)
+        kind = health.justification(failed)
+        want = P.ERROR if failed else P.FINISHED
+        if (want, kind) != (status, row["error_kind"]):
+            db.execute("UPDATE pins SET status = ?, error_kind = ? WHERE id = ?", (want, kind, pin_id))
+            if want == P.ERROR:
+                add_event(db, pin_id, "error", f"Scan marked as error ({health.LABELS[kind].lower()}): "
+                          + ", ".join(f"{f['title']} ({health.LABELS[f['type']].lower()})" for f in failed))
+            elif status != want:
+                add_event(db, pin_id, "info", "All critical checks are complete now: scan marked as finished.")
+            status = want
+    return status
+
+
 def recompute_verdict(db: Database, pin_id: int) -> str | None:
     """Verdict (clean / suspicious / cheater) from the score."""
     findings = collect_findings(db, pin_id)
     total = score([(s, c) for s, c, _, _ in findings])
     top = max_severity([s for s, _, _, _ in findings])
-    status = db.scalar("SELECT status FROM pins WHERE id = ?", (pin_id,))
+    status = settle_status(db, pin_id)
     verdict = verdict_for(total)
     if verdict == "clean" and status != "finished":
         verdict = None  # not enough data yet to call it clean

@@ -667,11 +667,11 @@ def test_old_cheat_downloads_java_ran_stay_visible(ctx):
     ("C:\\Users\\pk020\\.lunarclient", True),
 ])
 def test_defender_exclusion_risk(path, risky):
-    from quirk_server.analysis.registry import _risky_exclusion
+    from quirk_server.analysis.registry import risky_exclusion
 
-    assert _risky_exclusion("paths", path.lower()) is risky
-    assert _risky_exclusion("processes", "c:\\program files\\java\\bin\\javaw.exe")
-    assert _risky_exclusion("extensions", ".jar") and not _risky_exclusion("extensions", ".iso")
+    assert risky_exclusion("paths", path.lower()) is risky
+    assert risky_exclusion("processes", "c:\\program files\\java\\bin\\javaw.exe")
+    assert risky_exclusion("extensions", ".jar") and not risky_exclusion("extensions", ".iso")
 
 
 def test_lunar_rewrites_its_files_at_launch():

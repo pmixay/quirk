@@ -23,7 +23,7 @@ _IDENT = r"[A-Za-z0-9_$]"
 def _looks_like_code(context: str, pattern: str) -> bool:
     """True when the match sits inside a Java package/class path such as
     ``net/wurstclient/hacks`` or ``Lnet.ccbluex.liquidbounce;``."""
-    if any(c in pattern for c in "/."):
+    if sig.is_code_path(pattern):
         return True
     low, pat = context.lower(), pattern.lower()
     for m in re.finditer(re.escape(pat), low):
@@ -223,11 +223,17 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             a["encodings"].add(h.get("encoding") or "")
             a["contexts"].extend(h.get("contexts") or [])
         sig_rows = []
+        # members of one signature family that back each other up in this process
+        backed = sig.corroborated(idx for idx, a in agg.items() if a["count"] >= sig.MEMORY_SIGNATURES[idx].min_count)
         for idx, a in sorted(agg.items(), key=lambda kv: -kv[1]["count"]):
             s = sig.MEMORY_SIGNATURES[idx]
             total_hits += a["count"]
             code = any(_looks_like_code(c, s.pattern) for c in a["contexts"])
             severity = s.code_severity if (code and s.code_severity) else s.severity
+            others = sorted(sig.MEMORY_SIGNATURES[i].pattern for i in backed
+                            if i != idx and sig.MEMORY_SIGNATURES[i].group == s.group)
+            if idx in backed:
+                severity = "detect"
             sample = (a["contexts"][0] if a["contexts"] else "")[:160]
             row = [s.client, s.pattern, a["count"], ", ".join(sorted(a["encodings"])), "yes" if code else "", sample]
             # anti-cheat clients (Lunar, Badlion...) hold blocklists of exactly these strings
@@ -236,8 +242,9 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 continue
             sig_rows.append(row)
             # exact evidence of a client: Client identification reports it (admins see the signature)
-            rep.evidence_for(s.client, f"{label}: '{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}. "
-                                       f"Context: {sample}", severity)
+            also = f" Together with {', '.join(repr(o) for o in others)}." if idx in backed and others else ""
+            rep.evidence_for(s.client, f"{label}: '{s.pattern}' found {a['count']}×{' in a class/package path' if code else ''}."
+                                       f"{also} Context: {sample}", severity)
         rep.table(f"Signature hits, {label}", ["Client", "Pattern", "Hits", "Encoding", "Code context", "Sample"], sig_rows, open=True,
                   private=True)
 

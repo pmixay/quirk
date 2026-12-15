@@ -15,7 +15,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .. import auth, clients, embed, eta, pins as P, store
+from .. import auth, clients, embed, eta, overview, pins as P, store
+from .. import health as scan_health
 from ..agent_api import AgentService
 from ..analysis import STAGE_TITLES, AnalysisRunner
 from ..analysis.context import unpack_raw
@@ -147,6 +148,9 @@ def pin_summary(row: Any) -> dict[str, Any]:
         "note": row["note"],
         "status": status,
         "status_label": P.STATUS_LABELS.get(status, status),
+        # why an error scan is incomplete: failed / partial / unsupported / skipped
+        "error_kind": row["error_kind"] if status == P.ERROR else None,
+        "error_label": scan_health.LABELS.get(row["error_kind"]) if status == P.ERROR else None,
         "created_at": row["created_at"],
         "expires_at": row["expires_at"],
         "activated_at": row["activated_at"],
@@ -502,6 +506,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "integrity": integrity,
             "no_game": bool(proc and proc["raw"] and no_game_instance(unpack_raw(proc["raw"]))),
             "stages": stages,
+            # general facts, shown in place of the old timeline
+            "overview": overview.overview(core.db, pid),
+            # critical checks that broke (why the scan is an error); the
+            # technical reason is for admins only
+            "failures": [f if user.is_admin else {k: f[k] for k in ("kind", "title", "type")}
+                         for f in scan_health.failures(core.db, pid)],
             "events": [{"ts": e["ts"], "level": e["level"], "message": e["message"]} for e in events if e["level"] != "integrity"],
             # Remaining seconds at `now` from the same model as the agent's ETA.
             "eta": eta.scan_eta(core.db, row, sess, [s.kind for s in PLAN], now) if running else None,

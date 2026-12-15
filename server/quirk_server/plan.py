@@ -347,6 +347,9 @@ def _event_logs(ctx: AnalysisContext) -> dict:
             {"channel": "System", "event_ids": [6005, 6006], "provider": None, "max_age_hours": 72},
             {"channel": "System", "event_ids": [1], "provider": "Microsoft-Windows-Kernel-General", "max_age_hours": 72},
             {"channel": "Microsoft-Windows-Windows Defender/Operational", "event_ids": [1116, 1117], "provider": None, "max_age_hours": 24 * 14},
+            # configuration changes, among them exclusions added or removed;
+            # a query of its own so frequent settings changes do not crowd out detections
+            {"channel": "Microsoft-Windows-Windows Defender/Operational", "event_ids": [5007], "provider": None, "max_age_hours": 24 * 7},
         ],
     }
 

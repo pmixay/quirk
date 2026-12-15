@@ -257,6 +257,7 @@ HEURISTIC_LEVELS: dict[str, str] = {
     "impersonation": WARNING,  # file named exactly like a popular mod, metadata of an unrelated one
     "rename_mismatch": INFO,  # file name unrelated to the mod's metadata ("name mismatch")
     "double_extension": INFO,  # x.jar.jar (table note: only escalates other signals)
+    "invisible_name": WARNING,  # zero-width / filler characters in the file name (names.invisible_chars)
     "nested_nonstandard": INFO,  # embedded jar outside the jar-in-jar folders (table note)
     "module_names": WARNING,  # >= MODULE_MIN_DISTINCT cheat-module class names
     "module_names_plugin": INFO,  # same inside a server plugin (anti-cheat)

@@ -497,6 +497,9 @@ def test_no_game_instance_notice(env):
     wait_analysis(core, pin)
     d = client.get(f"/api/panel/pins/{pin}").json()
     assert d["no_game"] is True
+    # the game itself was never inspected: an error, skipped on purpose
+    assert (d["status"], d["error_kind"], d["error_label"]) == ("error", "skipped", "Skipped intentionally")
+    assert {(f["kind"], f["type"]) for f in d["failures"]} == {("memory_scan", "skipped"), ("jvm_probe", "skipped")}
 
 
 def test_game_running_has_no_notice(env):

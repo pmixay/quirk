@@ -269,6 +269,11 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
 
     # -- signatures in constant pools ------------------------------------------
     seen: set[tuple[int, str]] = set()
+    # members of one signature family found in this game's untrusted classes back each other up
+    backed = sig.corroborated(
+        sig_table[h.get("signature")] for h in r.get("hits") or []
+        if h.get("signature") in sig_table
+        and not _trusted_client(h.get("class") or "", source_of(h.get("source")), loader_source(h.get("loader"))))
     for h in r.get("hits") or []:
         idx = sig_table.get(h.get("signature"))
         if idx is None:
@@ -285,12 +290,14 @@ def _process(rep: StageReport, label: str, r: dict, cmdline: str, sig_table: dic
             continue  # a legit client naming cheats in its own code; loaded cheat packages are still detected above
         dotted = s.pattern.replace("/", ".")
         context = h.get("context") or ""
-        if cls.startswith(dotted) or "/" in s.pattern or _looks_like_code(context, s.pattern):
+        if cls.startswith(dotted) or ("/" in s.pattern and sig.is_code_path(s.pattern)) or _looks_like_code(context, s.pattern):
             level = s.code_severity or "detect"  # a class or package path: code
         elif not jar:
             level = s.code_severity or s.severity  # cheat word inside a class defined from memory
         else:
             level = s.severity  # a plain word in a string literal, as in the memory scan
+        if idx in backed:
+            level = "detect"
         if level == "info":
             continue
         loc = jar or "no jar (defined from memory)"

@@ -1034,7 +1034,21 @@ def path_signals(jar: Jar) -> list[Signal]:
         return []
     if jar.is_nested:
         return [s for s in _rename_signals(jar) if s.subject == "impersonation"]
-    return _rename_signals(jar)
+    return _rename_signals(jar) + _invisible_name_signals(jar)
+
+
+def _invisible_name_signals(jar: Jar) -> list[Signal]:
+    """Invisible characters in the file name the player gave the jar. Only the
+    file name: class and package names inside jars are not judged here
+    (obfuscators and legit clients use unprintable names there)."""
+    from ..analysis.names import invisible_chars
+
+    chars = invisible_chars(jar.name)
+    if not chars:
+        return []
+    return [Signal("rename", H["invisible_name"], "Invisible characters in the jar's file name",
+                   f"file '{jar.name.encode('unicode_escape').decode('ascii')}' holds {', '.join(dict.fromkeys(chars))}, characters that "
+                   "show nothing: a way to hide the real name from a search", "invisible_name")]
 
 
 def _rename_signals(jar: Jar) -> list[Signal]:

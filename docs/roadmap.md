@@ -40,6 +40,9 @@ probe already builds there (its test runs on Linux through `Agent_OnAttach`).
 
 ## Unknown mods
 
+- Rules from a third-party checker's reports on 26 cheat jars, most disguised as popular mods: synthetic attack
+  calls, the `nothing_to_see_here` field, the `fmt32/fmt64.dll` loader, hitboxes, ESP and disguised popular mods. Plan
+  and false-positive notes: [proposals/mod-scanner-improvements.md](proposals/mod-scanner-improvements.md).
 - Bytecode features of unknown jars (combat hooks, rendering through walls, reach changes) from class summaries the
   agent sends.
 - Moderator decisions (this mod is clean / a cheat) from the panel, stored in the mod cache and applied to every

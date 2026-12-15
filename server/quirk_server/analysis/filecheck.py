@@ -3,6 +3,7 @@ from __future__ import annotations
 from .. import signatures as sig
 from ..report import StageReport
 from .context import AnalysisContext
+from .names import basename, invisible_chars
 
 MP3_HITBOX_SIZE = 9_400_174  # guide p6/p63: "mp3 hitboxes" loader, any extension
 
@@ -76,6 +77,10 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
             rep.add("warning", f"Java class disguised as {ext}", path, "disguise")
         elif rtype == "ZIP/JAR archive" and ext in (".dll", ".exe", ".png", ".mp3", ".jpg"):
             rep.add("warning", f"Archive/jar disguised as {ext}", path, "disguise")
+        if chars := invisible_chars(basename(path)):
+            rep.add("warning", "Invisible characters in a file name",
+                    f"{path} ({', '.join(dict.fromkeys(chars))}): characters that show nothing, a way to hide a name from a search.",
+                    "disguise")
         if int(m.get("size") or 0) == MP3_HITBOX_SIZE:
             rep.add("warning", "File with the exact size of the 'mp3 hitboxes' loader", path, "size")
     rep.table("Extension / content mismatches", ["Path", "Extension", "Real type", "Size", "Header"], rows, cap=500)

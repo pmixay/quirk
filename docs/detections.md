@@ -14,6 +14,22 @@ score ≥ 12 → **Suspicious**; otherwise **Clean**. Weak signals together are 
 alone never makes a player a cheater. The panel shows findings in a Detects / Warnings / Info switcher
 (each with its source check) and the raw per-check data under Details.
 
+**Incomplete scans.** A scan whose critical check did not fully run ends as **Error**, not Finished, and its verdict
+is never **Clean** (`server/quirk_server/health.py`). Each such check, and the scan (the most serious one), has a
+justification:
+
+| Justification | When |
+|---|---|
+| Failed | A collector failed or crashed on the agent; the server could not prepare the task or analyse its result (or could not use a mod scan result); a memory scan or JVM probe read no game process |
+| Partially completed | The memory scanner or the JVM probe read some of the game processes, not all |
+| Unsupported | The collector or the JVM probe says it does not support this PC (e.g. a 32-bit Java) |
+| Skipped intentionally | No Minecraft was running, so the memory scan and the JVM probe were skipped |
+
+Windows-setup cases (USN journal off, an event log channel disabled, no prefetch folder, no DNS cache) are reported
+inside the check's result and stay findings of that check; steps with nothing to inspect (no DLLs, no traced files)
+and uploads of unknown mods are not counted. The status is settled again after every analysis, so a re-analysis can
+fix it.
+
 "T0" below is when the PIN was created, i.e. when the player was called for the check. **"In the window"** means
 from 30 minutes before T0 onwards (`QUIRK_RECENT_WINDOW_MINUTES`): players often clean up right before they are
 called, so traces from that window count as harshly as traces during the check. Older history of the journals is
@@ -40,8 +56,8 @@ privately, and this section turns all of a scan's evidence into one finding per 
 
 | Check | Level |
 |---|---|
-| "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders, its servers in the DNS cache); older than 7 days: inactive threat | detect |
-| The same with only plain-text mentions (a client name in memory outside code, its bare website in the DNS cache) | warning |
+| "<Client> client": exact evidence of that client anywhere in the scan (its code or signatures in the game or in a jar, its own files or folders); older than 7 days: inactive threat | detect |
+| The same with only plain-text mentions (a client name in memory outside code, its servers in the DNS cache) | warning |
 
 Admins see every piece of evidence as the finding's detail. Moderators see only that the client was identified, with
 no detail: the evidence, the signature tables and the detail of signature findings are never sent to them, so what the
@@ -86,8 +102,8 @@ root-partition CPUID privileges and is never flagged.
 | Check | Level |
 |---|---|
 | PC restarted in the window | warning |
-| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache (also client evidence) | detect |
-| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache (also client evidence, at warning level) | warning |
+| Cheat client server (a subdomain of a known cheat site, e.g. `api.` or `auth.`) in the DNS cache (also client evidence, at warning level) | warning |
+| Cheat client website itself (bare domain or `www.`, a browser visit resolves it too) in the DNS cache (no client evidence) | info |
 | Restarted shortly before the scan, unusual agent parent, SeDebugPrivilege unavailable; the DNS cache as a table | info |
 
 ## Processes
@@ -97,7 +113,7 @@ root-partition CPUID privileges and is never flagged.
 | Cheat client name in the Minecraft `--version` / `--gameDir` (the Windows account folder is ignored; in player-named instance folders only distinctive names count) | detect |
 | Running program disguised as a data file (`.png`, `.mp3`, `.txt`, …); a `.dll` / `.sys` / `.mui`-named image outside Windows system folders and Program Files ([dll-accounting.md](dll-accounting.md)) | detect |
 | Windows system binary name running outside `C:\Windows` | detect |
-| Invisible / bidirectional characters in a process file name | detect |
+| Invisible / bidirectional characters in a process file name (zero-width and bidi controls, word joiners, BOM, soft hyphen, Hangul fillers, Mongolian vowel separator; not a Hangul filler or the Mongolian separator next to letters of its script, nor a zero-width joiner inside a non-Latin word or emoji) | detect |
 | Process name matches a distinctive cheat/loader/cleaner name | detect |
 | Command line targets the running javaw PID (non-screenshare tool) | detect |
 | `-javaagent` / `-agentpath` not from a known launcher; launcher agents are accepted only by exact name plus location or launch context (authlib-injector, Modrinth `theseus.jar` with its main class, FTB App agents, Badlion `native-modules\badlion_js.dll`), see [launchers.md](launchers.md); cheat-named agent → detect | warning |
@@ -145,6 +161,7 @@ searched at all; their classes are judged from inside the game instead. Large co
 | Check | Level |
 |---|---|
 | Cheat package/class/domain identifiers and published obfuscated strings (LiquidBounce, Meteor, Wurst, Vape, Doomsday, Troxill, inject hitboxes, …): client evidence, signature tables admins only | client identification (detect) |
+| Short signatures of one family (Doomsday's 5 to 8 character heap strings, Troxill's `3YT,<2`, the server addresses of Troxill and Blessed): context alone (addresses: warning, as they can be a server the player joined), client evidence (detect) once two different members hit in the same process; never matched in jars | client identification (detect) |
 | Client names in plain text (chat/MOTD possible): client evidence | client identification (warning; detect in code context) |
 | Generic feature words (killaura, clickgui, …) | table only (context) |
 | Manually mapped PE image in private executable memory | detect |
@@ -185,7 +202,7 @@ Implemented in `server/quirk_server/modcheck/`. Identical files are grouped by h
 | Ordinary-word client names (e.g. a client called like a common English word) without a corroborating word (`client`, `hack`, `recode`…) or a cheat package | info (review hint) |
 | Name hit next to an anti-cheat word (`anti`, `detect`, `snitch`…) or on an allowlisted mod id | info (review hint) |
 | Claims a popular mod (Sodium, Iris, Fabric API…) but the exact file is unknown and its code is missing | warning |
-| File named exactly like a popular mod whose metadata is unrelated (impersonation); jar that is not a valid zip | warning |
+| File named exactly like a popular mod whose metadata is unrelated (impersonation); jar that is not a valid zip; invisible characters in the jar's file name (same characters and exceptions as process names; names inside the jar are not judged) | warning |
 | Banned-utility mods (X-Ray, Tweakeroo, inventory tweaks, seed crackers…) with an unknown file | warning |
 | Banned-utility mods whose exact file is in the hash DB as normal or published on Modrinth | info |
 | Jar cap reached (filler jars could hide a cheat) | warning |
@@ -244,7 +261,7 @@ server ([mod-upload.md](mod-upload.md)); moderators can also upload jars in the 
 | A jar, exe or dll Java ran was wiped: deleted, written again and deleted within 5 seconds, as Doomsday's self-destruct does (without a Java run: warning; older than 7 days: inactive) | detect |
 | Executables/archives/mods deleted in the window (user folders, game folders, Recycle Bin, other drives; not updater/installer cleanup in Program Files, AppData or temp); ≥ 3 `.pf` deleted in the window; journal recreated in the window | detect |
 | Journal turned off on the system drive (`ERROR_JOURNAL_NOT_ACTIVE` 1179 or a deletion in progress) | detect |
-| Mods deleted while Minecraft ran | warning |
+| Mods deleted while Minecraft ran; programs, scripts or archives whose name holds invisible characters | warning |
 | Journal unreadable on other drives or for other reasons | info |
 
 ## BAM, UserAssist, MuiCache, Compatibility Assistant, PCA (Windows 11)
@@ -276,7 +293,9 @@ read from a DLL, not runs, and each program counts once (`.FriendlyAppName` and 
 |---|---|
 | EventLog/PcaSvc/DPS/bam restarted or stopped in the window; event log cleared in the window; event log service stopped without reboot in the window; Defender detected a cheat-named file (more than 7 days before T0: inactive threat) | detect |
 | EventLog/PcaSvc/DPS/bam disabled, stopped, missing or restarted after boot; system time changed in the window (by a program or the user; not the clock read back after sleep or boot, a time-zone change, or Windows Time adjusting by under 10 minutes) | warning |
-| SysMain/DiagTrack disabled, log clears before the window, other Defender detections | info |
+| Defender exclusion added (event 5007) for a cheat-named file | detect |
+| Defender exclusion added within 24 hours of the check (developer tool folders excepted); a game, download or AppData exclusion, a `.jar`/`.dll`/`.exe` extension or java removed from the exclusions in the window | warning |
+| SysMain/DiagTrack disabled, log clears before the window, other Defender detections, exclusions for developer tools | info |
 
 ## Registry traces
 
@@ -322,7 +341,7 @@ ATLauncher / GDLauncher / FTB `instance.json`, Lunar `settings\launcher.json` an
 | Check | Level |
 |---|---|
 | Windows executable disguised as image/audio/jar/… | detect |
-| Java class or archive disguised as another type; exact "mp3 hitboxes" size | warning |
+| Java class or archive disguised as another type; exact "mp3 hitboxes" size; invisible characters in the file name | warning |
 
 ## Traced files
 

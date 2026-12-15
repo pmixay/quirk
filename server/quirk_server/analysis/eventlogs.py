@@ -1,10 +1,25 @@
 from __future__ import annotations
 
+import re
+
 from .. import signatures as sig
 from ..report import StageReport
 from .common import RECENT, Anchors, fmt_ts
 from .context import AnalysisContext
 from .names import match_exec_name
+from .registry import DEV_TOOL_DIRS, risky_exclusion
+
+#: An exclusion in a 5007 "Old Value" / "New Value":
+#: ``HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths\C:\x = 0x0``
+#: (also under ``Policies``).
+_EXCLUSION = re.compile(r"\\Exclusions\\(Paths|Extensions|Processes|IpAddresses|TemporaryPaths)\\(.+?)(?:\s*=\s*0x[0-9a-f]+)?\s*$",
+                        re.IGNORECASE)
+DAY = 86_400
+
+
+def _exclusion(value: str | None) -> tuple[str, str] | None:
+    m = _EXCLUSION.search(value or "")
+    return (m.group(1).lower(), m.group(2).strip()) if m else None
 
 _SCM_SERVICES = {"windows event log": "EventLog", "eventlog": "EventLog", "program compatibility assistant service": "PcaSvc",
                  "pcasvc": "PcaSvc", "diagnostic policy service": "DPS", "dps": "DPS", "sysmain": "SysMain",
@@ -37,6 +52,34 @@ def _manual_time_change(d: dict[str, str]) -> bool:
     return proc != "svchost.exe" or step >= 600
 
 
+def _exclusion_change(rep: StageReport, a: Anchors, d: dict[str, str], ts: int, rows: list[list]) -> None:
+    """Defender 5007 (configuration changed) that adds or removes an
+    exclusion. The registry check shows the exclusions as they are now; this
+    shows when they were made, and exclusions removed again before the check."""
+    new, old = _exclusion(d.get("New Value")), _exclusion(d.get("Old Value"))
+    if bool(new) == bool(old):
+        return  # another setting, or an exclusion value rewritten
+    kind, item = new or old  # type: ignore[misc]
+    rows.append([fmt_ts(ts), "added" if new else "removed", kind, item])
+    low = item.lower()
+    risky = risky_exclusion(kind, low)
+    hits = [h for h in match_exec_name(item) if h.severity == "detect"]
+    if new:
+        if hits:
+            rep.add("detect", f"Defender exclusion added for a {hits[0].label} file", f"{kind}: {item} at {fmt_ts(ts)} UTC",
+                    "defender", a.inactive(ts))
+        elif ts >= a.t0 - DAY:
+            if any(x in low for x in DEV_TOOL_DIRS) and not risky:
+                rep.add("info", "Defender exclusion added for a developer tool", f"{kind}: {item} at {fmt_ts(ts)} UTC", "defender")
+            else:
+                what = "a game or download folder" if risky else "a file or folder"
+                rep.add("warning", f"Defender exclusion added for {what} within 24 hours of the check",
+                        f"{kind}: {item} at {fmt_ts(ts)} UTC. Cheats ask for exclusions so Defender leaves them alone.", "defender")
+    elif ts >= a.since and (risky or hits):
+        rep.add("warning", f"Defender exclusion removed {RECENT}",
+                f"{kind}: {item} at {fmt_ts(ts)} UTC: removed before the check, so the registry no longer shows it.", "defender")
+
+
 def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep = StageReport("event_logs", "Event logs")
     a = Anchors(ctx)
@@ -46,6 +89,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
     rep.stat("Events", len(events))
 
     defender = []
+    exclusion_rows = []
     svc_rows = []
     for e in events:
         eid, ch, ts = e.get("event_id"), e.get("channel") or "", e.get("time_unix") or 0
@@ -81,6 +125,8 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                 rep.add("warning", f"System time was changed {RECENT}",
                         f"{fmt_ts(ts)} UTC: from {d.get('OldTime') or '?'} to {d.get('NewTime') or '?'} by {proc}" if "Reason" in d
                         else f"{fmt_ts(ts)} UTC: {values[:200]}", "time")
+        elif "Defender" in ch and eid == 5007:
+            _exclusion_change(rep, a, d, ts, exclusion_rows)
         elif "Defender" in ch:
             path = d.get("Path") or d.get("path") or ""
             threat = d.get("Threat Name") or d.get("ThreatName") or ""
@@ -101,6 +147,7 @@ def analyze(raw: dict, ctx: AnalysisContext) -> StageReport:
                     f"Oldest record {fmt_ts(oldest)} UTC, so the log was cleared then.", "cleared")
     rep.table("Service state changes", ["Time (UTC)", "Event", "Service", "Data"], svc_rows)
     rep.table("Defender detections", ["Time (UTC)", "Event", "Threat", "Path"], defender)
+    rep.table("Defender exclusion changes", ["Time (UTC)", "Change", "Kind", "Item"], exclusion_rows, open=bool(exclusion_rows))
     rep.table("Log channels", ["Channel", "Enabled", "Records", "Oldest record (UTC)"],
               [[c.get("channel"), c.get("enabled"), c.get("record_count"), fmt_ts(c.get("oldest_record_unix"))]
                for c in raw.get("channels") or []])
